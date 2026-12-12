@@ -10,9 +10,11 @@ import (
 )
 
 const (
-	dnsQueryNoWireQuery uint32 = 0x00000010
-	dnsFreeFlat         uint32 = 0
-	dnsFreeRecordList   uint32 = 1
+	dnsQueryNoWireQuery         uint32 = 0x00000010
+	dnsQueryDontResetTTLValues  uint32 = 0x00100000
+	dnsQueryNoNetBT             uint32 = 0x00000080
+	dnsFreeFlat                 uint32 = 0
+	dnsFreeRecordList           uint32 = 1
 )
 
 var (
@@ -30,11 +32,6 @@ type dnsCacheEntry struct {
 	Flags      uint32
 }
 
-type cachedNameTypes struct {
-	hasA    bool
-	hasAAAA bool
-}
-
 // readSystemDNSCache queries the Windows DNS Client cache without generating network traffic.
 // If dnsapi.dll or DnsGetCacheDataTable is unavailable, it falls back silently returning nil.
 func readSystemDNSCache() map[string]string {
@@ -46,27 +43,19 @@ func readSystemDNSCache() map[string]string {
 	}
 	canFree := procDnsFree.Find() == nil
 
-	var head *dnsCacheEntry
-	r1, _, _ := procDnsGetCacheDataTable.Call(uintptr(unsafe.Pointer(&head)))
-	if r1 == 0 || head == nil {
+	// Allocate a full 24-byte root DNS_CACHE_ENTRY so DnsGetCacheDataTable safely writes Next.
+	var root dnsCacheEntry
+	r1, _, _ := procDnsGetCacheDataTable.Call(uintptr(unsafe.Pointer(&root)))
+	if r1 == 0 || root.Next == nil {
 		return nil
 	}
 
-	names := make(map[string]cachedNameTypes)
-	for entry := head; entry != nil; {
+	hosts := make(map[string]struct{})
+	for entry := root.Next; entry != nil; {
 		next := entry.Next
 		if entry.Name != nil {
-			host := cleanHostname(windows.UTF16PtrToString(entry.Name))
-			if host != "" {
-				t := names[host]
-				switch entry.Type {
-				case windows.DNS_TYPE_A:
-					t.hasA = true
-					names[host] = t
-				case windows.DNS_TYPE_AAAA:
-					t.hasAAAA = true
-					names[host] = t
-				}
+			if host := cleanHostname(windows.UTF16PtrToString(entry.Name)); host != "" {
+				hosts[host] = struct{}{}
 			}
 		}
 		if canFree {
@@ -78,27 +67,28 @@ func readSystemDNSCache() map[string]string {
 		entry = next
 	}
 
-	if len(names) == 0 {
+	if len(hosts) == 0 {
 		return nil
 	}
 
-	out := make(map[string]string, len(names))
-	for host, types := range names {
-		if types.hasA {
-			queryCachedRecords(host, windows.DNS_TYPE_A, out)
-		}
-		if types.hasAAAA {
-			queryCachedRecords(host, windows.DNS_TYPE_AAAA, out)
-		}
+	out := make(map[string]string, len(hosts))
+	for host := range hosts {
+		queryCachedRecords(host, windows.DNS_TYPE_A, out)
+		queryCachedRecords(host, windows.DNS_TYPE_AAAA, out)
 	}
 	return out
 }
 
 func queryCachedRecords(host string, qtype uint16, out map[string]string) {
 	var records *windows.DNSRecord
-	err := windows.DnsQuery(host, qtype, dnsQueryNoWireQuery, nil, &records, nil)
+	opts := dnsQueryNoWireQuery | dnsQueryDontResetTTLValues | dnsQueryNoNetBT
+	err := windows.DnsQuery(host, qtype, opts, nil, &records, nil)
 	if err != nil || records == nil {
-		return
+		// Fallback to plain DNS_QUERY_NO_WIRE_QUERY if extended flags are rejected.
+		err = windows.DnsQuery(host, qtype, dnsQueryNoWireQuery, nil, &records, nil)
+		if err != nil || records == nil {
+			return
+		}
 	}
 	defer windows.DnsRecordListFree(records, dnsFreeRecordList)
 

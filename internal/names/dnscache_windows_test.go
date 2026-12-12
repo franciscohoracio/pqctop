@@ -22,6 +22,9 @@ func TestWindowsDNSCacheIntegration(t *testing.T) {
 		t.Skipf("cannot resolve %s in this environment: %v", targetHost, err)
 	}
 
+	rawCache := readSystemDNSCache()
+	t.Logf("readSystemDNSCache returned %d IP mappings", len(rawCache))
+
 	r := NewResolver()
 	r.RefreshDNSCache()
 
@@ -37,5 +40,5 @@ func TestWindowsDNSCacheIntegration(t *testing.T) {
 		}
 	}
 
-	t.Fatalf("resolved %s to %v, but none of its IPs appeared in Windows DNS cache", targetHost, addrs)
+	t.Fatalf("resolved %s to %v, but none of its IPs appeared in Windows DNS cache (cache=%v)", targetHost, addrs, rawCache)
 }
