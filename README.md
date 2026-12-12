@@ -82,7 +82,7 @@ No requiere Node.js ni npm (la interfaz vanilla `web/static` se embebe con `embe
   go build -tags desktop,production,webkit2_41 -trimpath -ldflags "-s -w" -o dist/pqc-monitor ./cmd/pqc-monitor
   ```
 
-### Avisos de Gatekeeper (macOS) y SmartScreen (Windows)
+### Avisos de Gatekeeper (macOS) y de bloqueo en Windows
 
 Los binarios de release no están notarizados (eso requiere cuenta de pago), pero el bundle de macOS sí se firma en modo **ad-hoc** —gratis— al compilarlo o instalarlo, así que macOS no lo marca como “dañado”. En Windows no hay firma Authenticode (con checksums SHA-256):
 
@@ -91,7 +91,28 @@ Los binarios de release no están notarizados (eso requiere cuenta de pago), per
   xattr -dr com.apple.quarantine pqc-monitor.app
   codesign --force --deep --sign - pqc-monitor.app
   ```
-- **Windows (SmartScreen):** tras verificar el hash (`Get-FileHash .\pqc-monitor.exe -Algorithm SHA256`), selecciona **Más información → Ejecutar de todas formas**.
+- **Windows:** el `.exe` no lleva firma Authenticode, así que Windows puede bloquearlo de varias formas; consulta la tabla siguiente.
+
+#### Si Windows no deja ejecutar `pqc-monitor.exe`
+
+Primero verifica el `.zip` antes de extraerlo. `checksums.txt` contiene el hash de los paquetes de la release, no del `.exe`:
+
+```powershell
+$zip = "pqc-monitor_vX.Y.Z_windows_amd64.zip"
+(Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+Select-String -Path checksums.txt -Pattern $zip
+```
+
+Los dos valores deben coincidir. Después, según el mensaje que veas:
+
+| Mensaje | Causa | Qué hacer |
+| :--- | :--- | :--- |
+| «Windows protegió su PC» **con** el enlace «Más información» | SmartScreen: el archivo es nuevo y aún no tiene reputación. | Pulsa **Más información** y luego **Ejecutar de todas formas** (el botón no aparece hasta pulsar el enlace). También puedes quitar la marca de descarga con `Unblock-File .\pqc-monitor.exe` o en **Propiedades → Desbloquear**. |
+| «Control inteligente de aplicaciones bloqueó…» (*Smart App Control*), solo con **Aceptar** | Smart App Control (Windows 11) bloquea todo ejecutable sin firma y **no admite excepciones por app**. No lo evitan `Unblock-File` ni compilar el binario tú mismo. | La única forma de ejecutarlo es desactivarlo en **Seguridad de Windows → Control de aplicaciones y navegador → Configuración de Control inteligente de aplicaciones → Desactivado**. En versiones antiguas de Windows 11 no se puede volver a activar sin restablecer el equipo. |
+| «Windows protegió su PC» **sin** «Más información», o «bloqueada por el administrador» | Política de la organización (SmartScreen en modo «impedir omisión» o control de aplicaciones). | Solo el equipo de TI puede permitir la aplicación. |
+| El `.exe` desaparece al descomprimir o Defender avisa de `Trojan:Win32/Wacatac` | Falso positivo del antivirus, frecuente en binarios Go sin firmar. | Si el hash coincide, restáuralo en **Seguridad de Windows → Historial de protección** y envíalo a Microsoft como falso positivo. |
+
+Para saber si Smart App Control está activo (`On`), ejecuta en PowerShell `(Get-MpComputerStatus).SmartAppControlState` o `citool.exe -lp`.
 
 ## Uso y flags
 
