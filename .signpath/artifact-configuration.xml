@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration for the Windows release binary.
+  Paste this as the project's default artifact configuration in SignPath
+  (it is not read from the repository). The GitHub artifact uploaded by
+  .github/workflows/release.yml is a ZIP that contains pqc-monitor.exe.
+  The "version" parameter is the exe's ProductVersion, sent by the workflow.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="pqc-monitor.exe" product-name="pqc-monitor" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

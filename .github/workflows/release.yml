@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  # Read access to workflow artifacts lets SignPath fetch the unsigned Windows binary.
+  actions: read
 
 jobs:
   build:
@@ -54,8 +56,9 @@ jobs:
           mkdir -p release-assets
           ditto -c -k --sequesterRsrc --keepParent dist/pqc-monitor.app "release-assets/pqc-monitor_${VERSION}_darwin_${{ matrix.arch }}.zip"
 
-      - name: Package Windows desktop binary
+      - name: Build Windows desktop binary
         if: runner.os == 'Windows'
+        id: winbuild
         shell: pwsh
         env:
           VERSION: ${{ github.ref_name }}
@@ -65,7 +68,66 @@ jobs:
           $shortCommit = $env:COMMIT.Substring(0, 7)
           $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
           New-Item -ItemType Directory -Force -Path dist, release-assets | Out-Null
+          # Embed the Windows VERSIONINFO (product name and version), icon and GUI manifest.
+          # SignPath Foundation requires product name/version metadata restrictions on signed binaries.
+          go run github.com/tc-hib/go-winres@v0.3.3 simply `
+            --arch amd64 --out cmd/pqc-monitor/rsrc --manifest gui --icon build/appicon.png `
+            --product-name pqc-monitor --product-version $ver --file-version $ver `
+            --file-description "pqc-monitor" --original-filename pqc-monitor.exe `
+            --copyright "Copyright 2026 pqc-monitor contributors (Apache-2.0)"
           go build -tags desktop,production -trimpath -ldflags "-H windowsgui -s -w -X main.version=$ver -X main.commit=$shortCommit -X main.date=$date" -o dist/pqc-monitor.exe ./cmd/pqc-monitor
+          $info = (Get-Item dist/pqc-monitor.exe).VersionInfo
+          Write-Host "ProductName=$($info.ProductName) ProductVersion=$($info.ProductVersion) FileVersion=$($info.FileVersion)"
+          if ($info.ProductName -ne 'pqc-monitor' -or -not $info.ProductVersion.StartsWith($ver)) {
+            throw "VERSIONINFO no embebida correctamente en pqc-monitor.exe"
+          }
+          "product_version=$($info.ProductVersion)" >> $env:GITHUB_OUTPUT
+
+      # Code signing via SignPath (free certificate from SignPath Foundation for OSS).
+      # Runs only once the repository variable SIGNPATH_ORGANIZATION_ID is set; see docs/code-signing.md.
+      - name: Upload unsigned Windows binary for SignPath
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-unsigned-windows-${{ matrix.arch }}
+          path: dist/pqc-monitor.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign Windows binary with SignPath
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'pqc-monitor' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          # Release signing needs manual approval in SignPath; leave time for the approver.
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: signed
+          parameters: |
+            version: ${{ toJSON(steps.winbuild.outputs.product_version) }}
+
+      - name: Verify Authenticode signature
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $signedExe = Get-ChildItem -Path signed -Recurse -Filter pqc-monitor.exe | Select-Object -First 1
+          if (-not $signedExe) { throw "SignPath no devolvió pqc-monitor.exe firmado" }
+          Copy-Item $signedExe.FullName dist/pqc-monitor.exe -Force
+          $sig = Get-AuthenticodeSignature dist/pqc-monitor.exe
+          if ($sig.Status -ne 'Valid') { throw "Firma Authenticode inválida: $($sig.Status) $($sig.StatusMessage)" }
+          Write-Host "Firmado por: $($sig.SignerCertificate.Subject)"
+
+      - name: Package Windows desktop binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
           Copy-Item LICENSE, README.md dist/
           Compress-Archive -Path dist/pqc-monitor.exe, dist/LICENSE, dist/README.md -DestinationPath "release-assets/pqc-monitor_${env:VERSION}_windows_${{ matrix.arch }}.zip"
 
@@ -98,6 +160,8 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: release-assets
+          # Only packaged release assets; never the unsigned binary uploaded for SignPath.
+          pattern: asset-*
           merge-multiple: true
 
       - name: Generate SHA-256 checksums

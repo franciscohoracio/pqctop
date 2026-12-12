@@ -91,7 +91,7 @@ Los binarios de release no están notarizados (eso requiere cuenta de pago), per
   xattr -dr com.apple.quarantine pqc-monitor.app
   codesign --force --deep --sign - pqc-monitor.app
   ```
-- **Windows:** el `.exe` no lleva firma Authenticode, así que Windows puede bloquearlo de varias formas; consulta la tabla siguiente.
+- **Windows:** el `.exe` no lleva firma Authenticode, así que Windows puede bloquearlo de varias formas; consulta la tabla siguiente. La firma con SignPath ya está preparada en el workflow de release y se activará cuando se apruebe la solicitud (ver [Política de firma de código](#política-de-firma-de-código-code-signing-policy)).
 
 #### Si Windows no deja ejecutar `pqc-monitor.exe`
 
@@ -308,6 +308,15 @@ Ejemplo de entrada válida:
 go vet ./...
 go test ./...
 ```
+
+## Política de firma de código (Code signing policy)
+
+Los binarios de Windows se firmarán con firma de código gratuita de [SignPath.io](https://about.signpath.io) y certificado de [SignPath Foundation](https://signpath.org) (*Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)*).
+
+- **Estado:** solicitud al programa de SignPath Foundation pendiente. Hasta su aprobación, el `.exe` se publica sin firmar; el procedimiento y la configuración están en [docs/code-signing.md](docs/code-signing.md).
+- **Qué se firma:** solo `pqc-monitor.exe`, compilado por el workflow de GitHub Actions a partir de este repositorio, en runners alojados por GitHub. No se firman binarios de terceros.
+- **Roles:** autores (*committers*), revisores y aprobadores de cada petición de firma: el [propietario del repositorio](https://github.com/franciscohoracio). Todos los miembros usan autenticación multifactor en GitHub y en SignPath. Cada release necesita aprobación manual.
+- **Privacidad:** pqc-monitor no tiene telemetría y no transfiere información a otros sistemas en red, salvo cuando el usuario o quien lo opera lo solicita. La única actividad de red propia son los sondeos de handshake TLS, SSH y QUIC hacia los destinos con los que ya se comunican tus aplicaciones (desactivables con `--no-ssh`, `--no-private` y `--exclude`) y los que pides en «Probar host» o con `pqc-monitor probe`. *This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.*
 
 ## Licencia
 
