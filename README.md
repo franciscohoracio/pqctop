@@ -32,7 +32,7 @@ shasum -a 256 -c checksums.txt --ignore-missing
 # firma ad-hoc e instala en /Applications
 ./scripts/install-macos.sh
 # versión concreta u otra carpeta destino:
-VERSION=v0.1.0 DEST=~/Applications ./scripts/install-macos.sh
+VERSION=v0.2.0 DEST=~/Applications ./scripts/install-macos.sh
 ```
 
 Si ya descargaste el `.zip` desde el navegador:
@@ -81,18 +81,21 @@ Los binarios de release no están notarizados (eso requiere cuenta de pago), per
 
 Abre `pqc-monitor.app` (macOS), `pqc-monitor.exe` (Windows) o ejecuta el binario sin flags en Linux. Se abrirá directamente la ventana de la aplicación sin abrir ningún navegador ni escuchar en ningún puerto TCP.
 
-### Modo CLI (`--version`, `--json`, `--cbom`, `--fail-on` y `probe`)
+### Modo CLI (`--version`, `--json`, `--cbom`, `--capture`, `--duration`, `--fail-on` y `probe`)
 
-Desde terminal (compilando el CLI o usando el binario dentro del bundle):
+Desde terminal (con `pqc-monitor` en el `PATH`, `/Applications/pqc-monitor.app/Contents/MacOS/pqc-monitor` en macOS o `go run ./cmd/pqc-monitor`):
 
 ```bash
 go run ./cmd/pqc-monitor --version
 go run ./cmd/pqc-monitor --json --no-ssh --no-private
+go run ./cmd/pqc-monitor --json --capture --duration 15s --no-private
 go run ./cmd/pqc-monitor --cbom --no-ssh --no-private > inventario.cdx.json
 go run ./cmd/pqc-monitor probe cloudflare.com
 go run ./cmd/pqc-monitor probe --quic cloudflare.com
 go run ./cmd/pqc-monitor probe --json --quic cloudflare.com
 ```
+
+> **Cambio incompatible (JSON v0.2.0):** los snapshots `--json` y la exportación JSON añaden el veredicto `posible-downgrade` y los campos `transport`, `local_port`, `evidence`, `observation` y `capture`. El CSV añade las columnas `transporte` y `evidencia` al final.
 
 ### Modo servidor web local opcional (`--web`)
 
