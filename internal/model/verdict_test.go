@@ -259,6 +259,7 @@ func TestWorstAndCounts(t *testing.T) {
 	// Verify strict total order of severity.
 	order := []Verdict{
 		VerdictSinCifrar,
+		VerdictPosibleDowngrade,
 		VerdictLegacy,
 		VerdictActualizaApp,
 		VerdictSinPQCProveedor,
@@ -286,6 +287,11 @@ func TestWorstAndCounts(t *testing.T) {
 	}
 	if gotCounts := CountVerdicts(mixed); !reflect.DeepEqual(gotCounts, wantCounts) {
 		t.Errorf("CountVerdicts(mixed) = %v, want %v", gotCounts, wantCounts)
+	}
+
+	// Spec scenario: Downgrade frente a legacy.
+	if got := Worst(VerdictLegacy, VerdictPosibleDowngrade); got != VerdictPosibleDowngrade {
+		t.Errorf("Worst(legacy, posible-downgrade) = %q, want %q", got, VerdictPosibleDowngrade)
 	}
 
 	// Empty slice defaults to indeterminado.
@@ -327,6 +333,11 @@ func TestRecommendedActionAndHonestLanguage(t *testing.T) {
 			wantSubstrs: []string{"probable"},
 		},
 		{
+			name:        "Recomendación ante posible downgrade",
+			verdict:     VerdictPosibleDowngrade,
+			wantSubstrs: []string{"clásico", "proxies", "balanceadores", "downgrade"},
+		},
+		{
 			name:        "Indeterminado incluye motivo",
 			verdict:     VerdictIndeterminado,
 			reason:      "timeout",
@@ -345,10 +356,143 @@ func TestRecommendedActionAndHonestLanguage(t *testing.T) {
 		})
 	}
 
-	// Verify visible label for protegida explicitly states probable protection.
+	// Verify visible labels distinguish confirmed vs probable protection.
 	label := VerdictProtegida.Label()
-	if !strings.Contains(strings.ToLower(label), "probable") {
-		t.Errorf("VerdictProtegida.Label() = %q, want it to indicate probable protection", label)
+	if label != "Protegida (probable)" {
+		t.Errorf("VerdictProtegida.Label() = %q, want %q", label, "Protegida (probable)")
+	}
+	if got := VerdictProtegida.LabelWithEvidence(EvidenceObservada); got != "Protegida (confirmada)" {
+		t.Errorf("VerdictProtegida.LabelWithEvidence(observada) = %q, want %q", got, "Protegida (confirmada)")
+	}
+	if got := VerdictProtegida.LabelWithEvidence(EvidenceEstimada); got != "Protegida (probable)" {
+		t.Errorf("VerdictProtegida.LabelWithEvidence(estimada) = %q, want %q", got, "Protegida (probable)")
+	}
+	if msg := RecommendedActionWithEvidence(VerdictProtegida, EvidenceObservada, "", "", ""); !strings.Contains(strings.ToLower(msg), "confirmada") {
+		t.Errorf("RecommendedActionWithEvidence(observada) = %q, want confirmada", msg)
+	}
+}
+
+func TestDecideObservedAndEstimated(t *testing.T) {
+	tests := []struct {
+		name         string
+		server       ServerState
+		client       ClientCapability
+		obs          *Observation
+		probe        *ProbeResult
+		wantVerdict  Verdict
+		wantEvidence Evidence
+	}{
+		{
+			name:         "Sin observación -> evidencia estimada",
+			server:       ServerStatePQC,
+			client:       ClientCapability{Support: ClientSoporta},
+			obs:          nil,
+			probe:        &ProbeResult{ServerState: ServerStatePQC},
+			wantVerdict:  VerdictProtegida,
+			wantEvidence: EvidenceEstimada,
+		},
+		{
+			name:         "Observación parcial sin ServerHello -> evidencia estimada",
+			server:       ServerStatePQC,
+			client:       ClientCapability{Support: ClientSoporta},
+			obs:          &Observation{ClientOfferedPQC: true, Partial: true},
+			probe:        &ProbeResult{ServerState: ServerStatePQC},
+			wantVerdict:  VerdictProtegida,
+			wantEvidence: EvidenceEstimada,
+		},
+		{
+			name:         "Regla 1: TLS 1.2 observado -> legacy",
+			server:       ServerStatePQC,
+			client:       ClientCapability{Support: ClientSoporta},
+			obs:          &Observation{Protocol: "tls", TLSVersion: TLSVersion12},
+			probe:        &ProbeResult{ServerState: ServerStatePQC},
+			wantVerdict:  VerdictLegacy,
+			wantEvidence: EvidenceObservada,
+		},
+		{
+			name:         "Regla 1: KEX SSH legacy observado -> legacy",
+			server:       ServerStateClasico,
+			client:       ClientCapability{Support: ClientNoSoporta},
+			obs:          &Observation{Protocol: "ssh", SelectedKEX: "diffie-hellman-group14-sha1"},
+			probe:        &ProbeResult{ServerState: ServerStateClasico},
+			wantVerdict:  VerdictLegacy,
+			wantEvidence: EvidenceObservada,
+		},
+		{
+			name:         "Regla 2: Grupo híbrido negociado aunque sondeo falló -> protegida observada",
+			server:       ServerStateDesconocido,
+			client:       ClientCapability{Support: ClientDesconocido},
+			obs:          &Observation{Protocol: "tls", TLSVersion: TLSVersion13, ClientOfferedPQC: true, SelectedGroupID: CurveX25519MLKEM768, SelectedGroup: "X25519MLKEM768"},
+			probe:        &ProbeResult{ServerState: ServerStateDesconocido, Error: "timeout"},
+			wantVerdict:  VerdictProtegida,
+			wantEvidence: EvidenceObservada,
+		},
+		{
+			name:         "Regla 2: KEX SSH PQC negociado -> protegida observada",
+			server:       ServerStatePQC,
+			client:       ClientCapability{Support: ClientSoporta},
+			obs:          &Observation{Protocol: "ssh", ClientOfferedPQC: true, SelectedKEX: "mlkem768x25519-sha256"},
+			probe:        &ProbeResult{ServerState: ServerStatePQC},
+			wantVerdict:  VerdictProtegida,
+			wantEvidence: EvidenceObservada,
+		},
+		{
+			name:         "Regla 3: Downgrade TLS (cliente ofreció PQC, negoció X25519, sondeo confirma PQC)",
+			server:       ServerStatePQC,
+			client:       ClientCapability{Support: ClientSoporta, Confidence: ClientConfidenceObservada},
+			obs:          &Observation{Protocol: "tls", TLSVersion: TLSVersion13, ClientOfferedPQC: true, SelectedGroupID: 0x001d, SelectedGroup: "X25519"},
+			probe:        &ProbeResult{ServerState: ServerStatePQC},
+			wantVerdict:  VerdictPosibleDowngrade,
+			wantEvidence: EvidenceObservada,
+		},
+		{
+			name:         "Regla 3: Downgrade SSH por KEXINIT de servidor alterado sin PQC mientras sondeo sí anuncia PQC",
+			server:       ServerStatePQC,
+			client:       ClientCapability{Support: ClientNoSoporta},
+			obs:          &Observation{Protocol: "ssh", ClientOfferedPQC: false, SSHServerKEX: []string{"curve25519-sha256"}, SelectedKEX: "curve25519-sha256"},
+			probe:        &ProbeResult{ServerState: ServerStatePQC},
+			wantVerdict:  VerdictPosibleDowngrade,
+			wantEvidence: EvidenceObservada,
+		},
+		{
+			name:         "Regla 4: Cliente ofreció PQC, servidor eligió X25519 y sondeo no es PQC -> sin-pqc-proveedor",
+			server:       ServerStateDesconocido,
+			client:       ClientCapability{Support: ClientSoporta},
+			obs:          &Observation{Protocol: "tls", TLSVersion: TLSVersion13, ClientOfferedPQC: true, SelectedGroupID: 0x001d, SelectedGroup: "X25519"},
+			probe:        &ProbeResult{ServerState: ServerStateDesconocido},
+			wantVerdict:  VerdictSinPQCProveedor,
+			wantEvidence: EvidenceObservada,
+		},
+		{
+			name:         "Regla 5: Cliente no ofreció PQC y servidor es clásico -> sin-pqc-proveedor",
+			server:       ServerStateClasico,
+			client:       ClientCapability{Support: ClientNoSoporta},
+			obs:          &Observation{Protocol: "tls", TLSVersion: TLSVersion13, ClientOfferedPQC: false, SelectedGroupID: 0x001d, SelectedGroup: "X25519"},
+			probe:        &ProbeResult{ServerState: ServerStateClasico},
+			wantVerdict:  VerdictSinPQCProveedor,
+			wantEvidence: EvidenceObservada,
+		},
+		{
+			name:         "Regla 6: Cliente no ofreció PQC y sondeo indica servidor PQC -> actualiza-app",
+			server:       ServerStatePQC,
+			client:       ClientCapability{Support: ClientNoSoporta},
+			obs:          &Observation{Protocol: "tls", TLSVersion: TLSVersion13, ClientOfferedPQC: false, SelectedGroupID: 0x001d, SelectedGroup: "X25519"},
+			probe:        &ProbeResult{ServerState: ServerStatePQC},
+			wantVerdict:  VerdictActualizaApp,
+			wantEvidence: EvidenceObservada,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotV, gotEv, _ := Decide(tc.server, tc.client, tc.obs, tc.probe)
+			if gotV != tc.wantVerdict {
+				t.Errorf("Decide() verdict = %q, want %q", gotV, tc.wantVerdict)
+			}
+			if gotEv != tc.wantEvidence {
+				t.Errorf("Decide() evidence = %q, want %q", gotEv, tc.wantEvidence)
+			}
+		})
 	}
 }
 
@@ -363,14 +507,15 @@ func TestVerdictHelpersAndEdgeCases(t *testing.T) {
 
 	// Every Verdict.Label() branch including unknown fallback.
 	labels := map[Verdict]string{
-		VerdictProtegida:       "Protegida (probable)",
-		VerdictActualizaApp:    "Actualiza la app",
-		VerdictServidorListo:   "Servidor listo",
-		VerdictSinPQCProveedor: "Sin PQC (proveedor)",
-		VerdictLegacy:          "Protocolo obsoleto",
-		VerdictSinCifrar:       "Sin cifrar",
-		VerdictIndeterminado:   "Indeterminado",
-		Verdict("custom"):      "custom",
+		VerdictProtegida:        "Protegida (probable)",
+		VerdictPosibleDowngrade: "Posible downgrade",
+		VerdictActualizaApp:     "Actualiza la app",
+		VerdictServidorListo:    "Servidor listo",
+		VerdictSinPQCProveedor:  "Sin PQC (proveedor)",
+		VerdictLegacy:           "Protocolo obsoleto",
+		VerdictSinCifrar:        "Sin cifrar",
+		VerdictIndeterminado:    "Indeterminado",
+		Verdict("custom"):       "custom",
 	}
 	for v, want := range labels {
 		if got := v.Label(); got != want {
@@ -410,8 +555,8 @@ func TestVerdictHelpersAndEdgeCases(t *testing.T) {
 	}
 
 	// Severity unknown default.
-	if got := Severity(Verdict("unknown")); got != 7 {
-		t.Errorf("Severity(unknown) = %d, want 7", got)
+	if got := Severity(Verdict("unknown")); got != 8 {
+		t.Errorf("Severity(unknown) = %d, want 8", got)
 	}
 
 	// RecommendedAction remaining branches.

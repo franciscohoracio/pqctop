@@ -18,14 +18,21 @@
       </div>
 
       <div class="topbar-actions">
+        <div class="capture-control" role="group" aria-label="Captura pasiva de handshakes">
+          <span id="capture-status" class="status-pill status-capture-off" role="status" aria-live="polite">Captura: desactivada</span>
+          <button type="button" id="capture-toggle" class="btn btn-secondary btn-small">Activar captura</button>
+        </div>
         <span id="sse-status" class="status-pill status-connecting" role="status" aria-live="polite">Conectando…</span>
         <div class="export-group" role="group" aria-label="Exportar inventario">
           <button type="button" class="btn btn-secondary" data-export="json">JSON</button>
           <button type="button" class="btn btn-secondary" data-export="csv">CSV</button>
           <button type="button" class="btn btn-secondary" data-export="md">Markdown</button>
+          <button type="button" class="btn btn-secondary" data-export="cbom" title="Exportar CycloneDX 1.6 CBOM (.cdx.json)">CBOM</button>
         </div>
       </div>
     </header>
+
+    <div id="capture-banner" class="capture-banner hidden" role="alert"></div>
 
     <section class="summary-grid" aria-label="Resumen de la sesión">
       <article class="card">
@@ -34,9 +41,9 @@
         <span id="metric-total-conns" class="card-hint">0 conexiones</span>
       </article>
       <article class="card card-ok">
-        <span class="card-label">Protegidas (probable)</span>
+        <span class="card-label">Protegidas</span>
         <strong id="metric-protected-pct" class="card-value">0 %</strong>
-        <span id="metric-protected-count" class="card-hint">Solo veredicto protegida</span>
+        <span id="metric-protected-count" class="card-hint">0/0 protegidas (0 confirmadas)</span>
       </article>
       <article class="card card-warn">
         <span class="card-label">Apps por actualizar</span>
@@ -46,7 +53,12 @@
       <article class="card card-danger">
         <span class="card-label">Destinos sin PQC</span>
         <strong id="metric-without-pqc" class="card-value">0</strong>
-        <span class="card-hint">Proveedor, legacy o sin cifrar</span>
+        <span id="metric-without-pqc-hint" class="card-hint">Proveedor, legacy o sin cifrar</span>
+      </article>
+      <article class="card card-downgrade">
+        <span class="card-label">Posible downgrade</span>
+        <strong id="metric-downgrades" class="card-value">0</strong>
+        <span class="card-hint">Grupo clásico pese a soporte PQC</span>
       </article>
       <article class="card">
         <span class="card-label">Cobertura</span>
@@ -114,6 +126,7 @@
               <button type="button" class="filter-pill" data-filter="no-pqc">Solo sin PQC</button>
               <button type="button" class="filter-pill" data-filter="protected">Solo protegidas</button>
               <button type="button" class="filter-pill" data-filter="update">Actualiza la app</button>
+              <button type="button" class="filter-pill" data-filter="downgrade">Posible downgrade</button>
             </div>
           </div>
           <div class="table-wrap">
@@ -122,6 +135,7 @@
                 <tr>
                   <th>App / PID</th>
                   <th>Destino</th>
+                  <th>Transporte</th>
                   <th>Protocolo</th>
                   <th>KEX / Grupo</th>
                   <th>Certificado / Banner</th>
@@ -132,7 +146,7 @@
                 </tr>
               </thead>
               <tbody id="connections-tbody">
-                <tr><td colspan="9" class="empty-cell">Sin conexiones observadas aún.</td></tr>
+                <tr><td colspan="10" class="empty-cell">Sin conexiones observadas aún.</td></tr>
               </tbody>
             </table>
           </div>
@@ -144,9 +158,13 @@
         <div class="probe-layout">
           <div class="table-card probe-box">
             <h2>Prueba manual de host</h2>
-            <p class="panel-note">Sondea bajo demanda cualquier <code>host[:puerto]</code> (puerto 443 por defecto; puerto 22 usa SSH). Ignora la caché.</p>
+            <p class="panel-note">Sondea bajo demanda cualquier <code>host[:puerto]</code> (puerto 443 por defecto; puerto 22 usa SSH; marca QUIC para sondeo HTTP/3). Ignora la caché.</p>
             <form id="probe-form" class="probe-form">
               <input id="probe-input" class="search-input" type="text" placeholder="Ej. cloudflare.com o github.com:22" autocomplete="off" required>
+              <label class="quic-toggle" title="Ejecutar sondeo QUIC v1 Initial (UDP)">
+                <input type="checkbox" id="probe-quic">
+                <span>QUIC</span>
+              </label>
               <button type="submit" id="probe-submit" class="btn btn-primary">Probar</button>
             </form>
             <p id="probe-hint" class="probe-hint hidden"></p>
@@ -190,31 +208,61 @@
             <h2>Qué mide esta herramienta y qué NO mide</h2>
             <ul class="help-list">
               <li>
-                <strong>Capacidad del servidor frente a negociación real:</strong> <code>pqc-monitor</code>
-                <strong>no captura paquetes ni observa la negociación real</strong> de tus aplicaciones. Abre un sondeo
-                independiente para medir qué soporta el servidor y estima la capacidad del cliente local. Por eso
-                el veredicto <code>protegida</code> se presenta siempre como <strong>protección probable</strong>, no confirmada,
-                y no detecta ataques de <em>downgrade</em>.
+                <strong>Capacidad estimada frente a negociación observada:</strong> con la captura pasiva
+                <strong>desactivada</strong> (estado por defecto), todos los veredictos son <strong>estimaciones</strong>
+                basadas en sondeos al servidor y estimación del cliente: <code>protegida</code> se muestra como
+                <strong>Protegida (probable)</strong>. La negociación real solo se confirma
+                (<code>observado</code> / <strong>Protegida (confirmada)</strong>) y los <em>downgrades</em> solo se
+                detectan cuando activas la captura pasiva opcional.
               </li>
               <li>
-                <strong>Sin soporte de QUIC / HTTP/3 (UDP):</strong> solo se enumeran conexiones TCP. El tráfico de
-                navegadores que usan QUIC/HTTP3 (por ejemplo hacia Google o Cloudflare) no se observa en el inventario.
+                <strong>Captura pasiva opt-in (solo metadatos de handshake):</strong> cuando se activa con
+                <code>--capture</code> o desde la barra superior, lee únicamente metadatos de handshake en memoria
+                (<code>ClientHello</code> y <code>ServerHello</code> de TLS, <code>KEXINIT</code> de SSH y paquetes
+                <code>Initial</code> de QUIC). Nunca descifra tráfico de aplicación, nunca escribe paquetes en disco y
+                nunca solicita elevación de privilegios.
+              </li>
+              <li>
+                <strong>QUIC / HTTP/3 (UDP):</strong> en macOS y Linux, <code>pqc-monitor</code> descubre las conexiones
+                QUIC leyendo sockets UDP conectados hacia los puertos QUIC configurados (443 por defecto) y las sondea
+                con un paquete <code>Initial</code> sin completar el handshake. En <strong>Windows</strong> la tabla UDP
+                del sistema no expone la dirección remota, por lo que QUIC requiere tener activa la captura pasiva.
               </li>
               <li>
                 <strong>Procesos sin acceso:</strong> la herramienta corre sin privilegios de administrador. Las
                 conexiones de procesos protegidos o de otros usuarios se conservan etiquetadas como <code>sin acceso</code>.
               </li>
               <li>
-                <strong>Datos aproximados (<code>≈</code>):</strong> en macOS y Linux los nombres de host obtenidos por
-                PTR o certificado llevan la marca <code>≈</code> (aproximado). Las capacidades inferidas por versión de
-                compilador Go llevan confianza <code>media</code> (<code>≈</code>) porque un binario puede restringir sus
-                <code>CurvePreferences</code>.
+                <strong>Datos aproximados (<code>≈</code>) frente a observados:</strong> el SNI observado mediante
+                captura pasiva tiene confianza <code>alta</code> (salvo si usa ECH, que se marca como nombre del frontal
+                ECH). Los nombres obtenidos por PTR o certificado llevan <code>≈</code> (aproximado), y las capacidades
+                inferidas por versión de Go llevan confianza <code>media</code> (<code>≈</code>).
               </li>
               <li>
-                <strong>Advertencia sobre sondeos SSH (<code>[preauth]</code>):</strong> el sondeo SSH lee el banner y el
-                mensaje <code>KEXINIT</code> y cierra la conexión sin autenticarse, lo que genera un registro
-                <code>[preauth]</code> en el servidor remoto (puede disparar alertas en fail2ban o EDR). Se puede
-                desactivar con <code>--no-ssh</code> o limitar con <code>--exclude</code> y <code>--no-private</code>.
+                <strong>Advertencia sobre sondeos SSH (<code>[preauth]</code>):</strong> el sondeo SSH lee el banner y
+                <code>KEXINIT</code> y cierra sin autenticarse, dejando un registro <code>[preauth]</code> en el
+                servidor remoto. Se puede desactivar con <code>--no-ssh</code> o limitar con <code>--exclude</code> y
+                <code>--no-private</code>.
+              </li>
+            </ul>
+          </article>
+
+          <article class="help-card help-card-wide">
+            <h2>Cómo conceder permiso de captura por sistema operativo</h2>
+            <p class="panel-note">pqc-monitor nunca pide privilegios de administrador ni ejecuta estos comandos automáticamente.</p>
+            <ul class="help-list">
+              <li>
+                <strong>macOS (<code>access_bpf</code>):</strong> añade tu usuario al grupo dueño de <code>/dev/bpf*</code>
+                (por ejemplo instalando <em>ChmodBPF</em> de Wireshark o ejecutando
+                <code>sudo dseditgroup -o edit -a $USER -t user access_bpf</code>) y reinicia la sesión.
+              </li>
+              <li>
+                <strong>Linux (<code>cap_net_raw</code>):</strong> concede la capacidad solo al binario con
+                <code>sudo setcap cap_net_raw+ep $(which pqc-monitor)</code>.
+              </li>
+              <li>
+                <strong>Windows (Npcap):</strong> instala <a href="https://npcap.com" target="_blank" rel="noopener">Npcap</a>
+                dejando <strong>desmarcada</strong> la opción <em>"Restrict Npcap driver's access to Administrators only"</em>.
               </li>
             </ul>
           </article>
@@ -225,6 +273,10 @@
               <div class="legend-item">
                 <span class="badge badge-sin-cifrar">Sin cifrar</span>
                 <p>Conexión en puerto de texto claro (80, 21, 23, 110, 143). Sin cifrado alguno.</p>
+              </div>
+              <div class="legend-item">
+                <span class="badge badge-posible-downgrade">Posible downgrade</span>
+                <p>El cliente ofreció PQC y el sondeo confirma que el servidor lo soporta, pero se negoció un algoritmo clásico. Revisa proxies de inspección TLS, balanceadores heterogéneos o la red.</p>
               </div>
               <div class="legend-item">
                 <span class="badge badge-legacy">Protocolo obsoleto</span>
@@ -243,8 +295,8 @@
                 <p>El servidor ofrece PQC, pero se desconoce la capacidad del cliente local. No cuenta como protegida.</p>
               </div>
               <div class="legend-item">
-                <span class="badge badge-protegida">Protegida (probable)</span>
-                <p>Servidor y cliente soportan PQC. Es el único veredicto que suma al porcentaje protegido.</p>
+                <span class="badge badge-protegida">Protegida (confirmada / probable)</span>
+                <p>Confirmada cuando la captura observó un grupo o KEX PQC negociado; probable cuando ambos lados soportan PQC según estimación. Es el único veredicto que suma al porcentaje protegido.</p>
               </div>
               <div class="legend-item">
                 <span class="badge badge-indeterminado">Indeterminado</span>
@@ -255,6 +307,21 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- Modal de consentimiento / permisos de captura pasiva -->
+  <div id="capture-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="capture-modal-title">
+    <div class="modal-card">
+      <div class="detail-header">
+        <h3 id="capture-modal-title">Activar captura pasiva de handshakes</h3>
+        <button type="button" id="capture-modal-close" class="btn-icon" aria-label="Cerrar">✕</button>
+      </div>
+      <div id="capture-modal-body" class="modal-body"></div>
+      <div class="modal-actions">
+        <button type="button" id="capture-modal-cancel" class="btn btn-secondary">Cancelar</button>
+        <button type="button" id="capture-modal-confirm" class="btn btn-primary">Entiendo, activar captura</button>
+      </div>
+    </div>
   </div>
 
   <script src="/app.js"></script>

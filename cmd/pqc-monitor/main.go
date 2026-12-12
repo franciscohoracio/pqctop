@@ -12,10 +12,13 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"pqc-monitor/internal/capture"
 	"pqc-monitor/internal/clientcap"
 	"pqc-monitor/internal/model"
 	"pqc-monitor/internal/names"
@@ -26,6 +29,8 @@ import (
 	"pqc-monitor/web"
 )
 
+const exitCodeFailOn = 3
+
 // Build metadata injected via -ldflags at release time (design D12).
 var (
 	version = "dev"
@@ -34,20 +39,30 @@ var (
 
 	openBrowserFn   = openBrowser
 	runDesktopAppFn = runDesktopApp
+
+	newSnapshotCoordinatorFn = defaultSnapshotCoordinator
+	newProbeSchedulerFn      = defaultProbeScheduler
 )
 
 type cliConfig struct {
-	WebMode    bool
-	Port       int
-	NoBrowser  bool
-	Interval   time.Duration
-	NoPrivate  bool
-	NoSSH      bool
-	ExcludeRaw string
-	AppsDBPath string
-	JSONMode   bool
-	ShowVer    bool
+	WebMode      bool
+	Port         int
+	NoBrowser    bool
+	Interval     time.Duration
+	NoPrivate    bool
+	NoSSH        bool
+	ExcludeRaw   string
+	AppsDBPath   string
+	JSONMode     bool
+	CBOMMode     bool
+	Capture      bool
+	QUICPortsRaw string
+	FailOnRaw    string
+	Duration     time.Duration
+	ShowVer      bool
 
+	QUICPorts  []uint16
+	FailOn     map[model.Verdict]struct{}
 	Exclusions *probe.Exclusions
 	KB         *clientcap.KnowledgeBase
 }
@@ -87,12 +102,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	if cfg.JSONMode {
-		if err := runJSONSnapshot(cfg, stdout); err != nil {
-			fmt.Fprintf(stderr, "error: %v\n", err)
-			return 1
-		}
-		return 0
+	if cfg.JSONMode || cfg.CBOMMode {
+		return runSnapshotCmd(cfg, stdout, stderr)
 	}
 
 	if cfg.WebMode {
@@ -118,12 +129,17 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	fs.BoolVar(&cfg.WebMode, "web", false, "levantar el servidor HTTP local en 127.0.0.1 en lugar de la ventana nativa")
 	fs.IntVar(&cfg.Port, "port", 0, "puerto TCP local en 127.0.0.1 para modo --web (0 = aleatorio)")
 	fs.BoolVar(&cfg.NoBrowser, "no-browser", false, "no abrir automáticamente el navegador en modo --web")
-	fs.DurationVar(&cfg.Interval, "interval", sockets.DefaultInterval, "intervalo de lectura de conexiones TCP (p. ej. 2s, 5s)")
+	fs.DurationVar(&cfg.Interval, "interval", sockets.DefaultInterval, "intervalo de lectura de conexiones (p. ej. 2s, 5s)")
 	fs.BoolVar(&cfg.NoPrivate, "no-private", false, "excluir del sondeo redes privadas (RFC1918/ULA)")
 	fs.BoolVar(&cfg.NoSSH, "no-ssh", false, "desactivar el sondeo de destinos SSH")
 	fs.StringVar(&cfg.ExcludeRaw, "exclude", "", "lista de hosts o CIDR separados por comas a excluir del sondeo")
 	fs.StringVar(&cfg.AppsDBPath, "apps-db", "", "ruta a un archivo apps.json adicional con prioridad sobre el embebido")
 	fs.BoolVar(&cfg.JSONMode, "json", false, "emitir snapshot en JSON por stdout y salir sin levantar la GUI")
+	fs.BoolVar(&cfg.CBOMMode, "cbom", false, "emitir inventario criptográfico CBOM CycloneDX 1.6 por stdout y salir sin levantar la GUI")
+	fs.BoolVar(&cfg.Capture, "capture", false, "activar captura pasiva opcional de metadatos de handshake (en memoria, sin elevación)")
+	fs.StringVar(&cfg.QUICPortsRaw, "quic-ports", "443", "lista separada por comas de puertos UDP a inspeccionar como QUIC")
+	fs.StringVar(&cfg.FailOnRaw, "fail-on", "", "lista de veredictos separados por comas que provocan código de salida 3")
+	fs.DurationVar(&cfg.Duration, "duration", 0, "duración de observación antes de emitir --json o --cbom (p. ej. 30s, 1m)")
 	fs.BoolVar(&cfg.ShowVer, "version", false, "mostrar versión, commit y versión de Go y salir")
 
 	if err := fs.Parse(args); err != nil {
@@ -136,12 +152,30 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 		return cfg, nil
 	}
 
+	if cfg.JSONMode && cfg.CBOMMode {
+		return cfg, fmt.Errorf("los modos --json y --cbom son excluyentes")
+	}
 	if cfg.Port < 0 || cfg.Port > 65535 {
 		return cfg, fmt.Errorf("puerto inválido %d (debe estar entre 0 y 65535)", cfg.Port)
 	}
 	if cfg.Interval <= 0 {
 		return cfg, fmt.Errorf("intervalo inválido %v (debe ser mayor a 0)", cfg.Interval)
 	}
+	if cfg.Duration < 0 {
+		return cfg, fmt.Errorf("duración inválida %v (no puede ser negativa)", cfg.Duration)
+	}
+
+	quicPorts, err := parsePortList(cfg.QUICPortsRaw)
+	if err != nil {
+		return cfg, fmt.Errorf("--quic-ports inválido: %w", err)
+	}
+	cfg.QUICPorts = quicPorts
+
+	failOn, err := parseFailOnVerdicts(cfg.FailOnRaw)
+	if err != nil {
+		return cfg, fmt.Errorf("--fail-on inválido: %w", err)
+	}
+	cfg.FailOn = failOn
 
 	ex, err := probe.ParseExclusions(cfg.ExcludeRaw)
 	if err != nil {
@@ -158,32 +192,154 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	return cfg, nil
 }
 
-func runJSONSnapshot(cfg cliConfig, stdout io.Writer) error {
-	// Wait at most probe timeout + 2s per cli spec.
-	ctx, cancel := context.WithTimeout(context.Background(), probe.DefaultTimeout+2*time.Second)
-	defer cancel()
+func parsePortList(raw string) ([]uint16, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, fmt.Errorf("lista de puertos vacía")
+	}
+	var ports []uint16
+	for _, part := range strings.Split(trimmed, ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			return nil, fmt.Errorf("puerto vacío en %q", raw)
+		}
+		n, err := strconv.Atoi(tok)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("puerto inválido %q (debe estar entre 1 y 65535)", tok)
+		}
+		ports = append(ports, uint16(n))
+	}
+	return ports, nil
+}
 
+func parseFailOnVerdicts(raw string) (map[model.Verdict]struct{}, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	out := make(map[model.Verdict]struct{})
+	for _, part := range strings.Split(trimmed, ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			continue
+		}
+		v := model.Verdict(tok)
+		if !model.IsValidVerdict(v) {
+			return nil, fmt.Errorf("veredicto desconocido %q", tok)
+		}
+		out[v] = struct{}{}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("lista de veredictos vacía")
+	}
+	return out, nil
+}
+
+func defaultSnapshotCoordinator(cfg cliConfig) (*coordinator, *store.Store) {
 	st := store.New()
-	defer st.Close()
-
-	poller := sockets.NewPoller(sockets.WithInterval(cfg.Interval))
+	poller := sockets.NewPoller(
+		sockets.WithInterval(cfg.Interval),
+		sockets.WithQUICPorts(cfg.QUICPorts),
+	)
 	resolver := names.NewResolver(names.WithLookupTimeout(1200 * time.Millisecond))
 	sched := probe.NewScheduler(probe.SchedulerConfig{
+		QUICPorts:  cfg.QUICPorts,
 		NoPrivate:  cfg.NoPrivate,
 		NoSSH:      cfg.NoSSH,
 		Exclusions: cfg.Exclusions,
 	})
 	detector := clientcap.NewDetector(clientcap.WithKB(cfg.KB))
+	capMgr := capture.NewManager(capture.ManagerConfig{
+		QUICPorts: cfg.QUICPorts,
+	})
+	coord := newCoordinator(poller, resolver, sched, detector, st).withCapture(capMgr)
+	return coord, st
+}
 
-	coord := newCoordinator(poller, resolver, sched, detector, st)
-	if err := coord.pollAndEnrichOnce(ctx); err != nil {
-		return fmt.Errorf("obteniendo snapshot: %w", err)
+func defaultProbeScheduler(cfg probe.SchedulerConfig) *probe.Scheduler {
+	return probe.NewScheduler(cfg)
+}
+
+func runSnapshotCmd(cfg cliConfig, stdout, stderr io.Writer) int {
+	coord, st := newSnapshotCoordinatorFn(cfg)
+	defer st.Close()
+
+	baseCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
+
+	if cfg.Capture {
+		capSt := coord.SetCapture(baseCtx, true)
+		if capSt.State == model.CaptureStateNoDisponible {
+			fmt.Fprintf(stderr, "aviso: captura pasiva no disponible (%s); continuando en modo estimado\n", capSt.Reason)
+		}
+		defer coord.stopCaptureLoop()
+	}
+
+	probeWaitBudget := probe.DefaultTimeout + 2*time.Second
+	if cfg.Duration > 0 {
+		obsCtx, obsCancel := context.WithTimeout(baseCtx, cfg.Duration)
+		defer obsCancel()
+
+		if err := coord.pollAndEnrichOnce(obsCtx); err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			fmt.Fprintf(stderr, "error: obteniendo snapshot: %v\n", err)
+			return 1
+		}
+
+		ticker := time.NewTicker(cfg.Interval)
+		defer ticker.Stop()
+	loop:
+		for {
+			select {
+			case <-obsCtx.Done():
+				break loop
+			case <-ticker.C:
+				_ = coord.pollAndEnrichOnce(obsCtx)
+			}
+		}
+
+		// Final enrichment pass bounded by probe timeout + 2s.
+		finalCtx, finalCancel := context.WithTimeout(baseCtx, probeWaitBudget)
+		defer finalCancel()
+		coord.flushPendingObservations(finalCtx)
+		_ = coord.pollAndEnrichOnce(finalCtx)
+	} else {
+		ctx, cancel := context.WithTimeout(baseCtx, probeWaitBudget)
+		defer cancel()
+		if err := coord.pollAndEnrichOnce(ctx); err != nil {
+			fmt.Fprintf(stderr, "error: obteniendo snapshot: %v\n", err)
+			return 1
+		}
 	}
 
 	snap := st.Snapshot()
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	return enc.Encode(snap)
+
+	if cfg.CBOMMode {
+		raw, err := server.ExportCBOMWithOptions(snap, server.CBOMOptions{ToolVersion: version})
+		if err != nil {
+			fmt.Fprintf(stderr, "error: generando CBOM: %v\n", err)
+			return 1
+		}
+		if _, err := stdout.Write(raw); err != nil {
+			fmt.Fprintf(stderr, "error: escribiendo CBOM: %v\n", err)
+			return 1
+		}
+	} else {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(snap); err != nil {
+			fmt.Fprintf(stderr, "error: escribiendo JSON: %v\n", err)
+			return 1
+		}
+	}
+
+	if len(cfg.FailOn) > 0 {
+		for _, c := range snap.Connections {
+			if _, hit := cfg.FailOn[c.Verdict]; hit {
+				return exitCodeFailOn
+			}
+		}
+	}
+	return 0
 }
 
 func runLocalServer(cfg cliConfig, stdout, stderr io.Writer) error {
@@ -212,25 +368,46 @@ func runLocalServerWithContext(ctx context.Context, cfg cliConfig, stdout, stder
 	st := store.New()
 	defer st.Close()
 
-	poller := sockets.NewPoller(sockets.WithInterval(cfg.Interval))
+	quicPorts := cfg.QUICPorts
+	if len(quicPorts) == 0 {
+		quicPorts = sockets.DefaultQUICPorts
+	}
+	poller := sockets.NewPoller(
+		sockets.WithInterval(cfg.Interval),
+		sockets.WithQUICPorts(quicPorts),
+	)
 	resolver := names.NewResolver(names.WithLookupTimeout(1500 * time.Millisecond))
 	sched := probe.NewScheduler(probe.SchedulerConfig{
+		QUICPorts:  quicPorts,
 		NoPrivate:  cfg.NoPrivate,
 		NoSSH:      cfg.NoSSH,
 		Exclusions: cfg.Exclusions,
 	})
 	detector := clientcap.NewDetector(clientcap.WithKB(cfg.KB))
+	capMgr := capture.NewManager(capture.ManagerConfig{
+		QUICPorts: quicPorts,
+	})
 
-	coord := newCoordinator(poller, resolver, sched, detector, st)
+	coord := newCoordinator(poller, resolver, sched, detector, st).withCapture(capMgr)
+	if cfg.Capture {
+		capSt := coord.SetCapture(ctx, true)
+		if capSt.State == model.CaptureStateNoDisponible {
+			fmt.Fprintf(stderr, "aviso: captura pasiva no disponible (%s); continuando en modo estimado\n", capSt.Reason)
+		}
+	}
 
 	go coord.runBackground(ctx)
 
 	handler := server.NewHandler(server.Config{
 		Store:     st,
 		Scheduler: sched,
-		Port:      boundPort,
-		Token:     token,
-		StaticFS:  web.StaticFS(),
+		SetCapture: func(enabled bool) model.CaptureStatus {
+			return coord.SetCapture(ctx, enabled)
+		},
+		ToolVersion: version,
+		Port:        boundPort,
+		Token:       token,
+		StaticFS:    web.StaticFS(),
 	})
 
 	httpSrv := &http.Server{
@@ -260,21 +437,40 @@ func runLocalServerWithContext(ctx context.Context, cfg cliConfig, stdout, stder
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutCtx)
+		coord.stopCaptureLoop()
 		return nil
 	case err := <-errCh:
+		coord.stopCaptureLoop()
 		return err
 	}
 }
 
 func runProbeCmd(args []string, stdout, stderr io.Writer) int {
 	jsonMode := false
+	quicMode := false
+	failOnRaw := ""
 	var positional []string
-	for _, a := range args {
-		switch a {
-		case "--json", "-json":
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--json" || a == "-json":
 			jsonMode = true
-		case "-h", "--help":
-			fmt.Fprintln(stdout, "Uso: pqc-monitor probe [--json] HOST[:PORT]")
+		case a == "--quic" || a == "-quic":
+			quicMode = true
+		case a == "--fail-on" || a == "-fail-on":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "error: --fail-on requiere una lista de veredictos")
+				return 2
+			}
+			i++
+			failOnRaw = args[i]
+		case strings.HasPrefix(a, "--fail-on="):
+			failOnRaw = strings.TrimPrefix(a, "--fail-on=")
+		case strings.HasPrefix(a, "-fail-on="):
+			failOnRaw = strings.TrimPrefix(a, "-fail-on=")
+		case a == "-h" || a == "--help":
+			fmt.Fprintln(stdout, "Uso: pqc-monitor probe [--quic] [--json] [--fail-on VEREDICTOS] HOST[:PORT] [HOST[:PORT]...]")
 			return 0
 		default:
 			if strings.HasPrefix(a, "-") {
@@ -285,41 +481,97 @@ func runProbeCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if len(positional) != 1 {
-		fmt.Fprintln(stderr, "uso: pqc-monitor probe [--json] HOST[:PORT]")
-		return 2
-	}
-
-	host, port, err := probe.ParseHostPort(positional[0])
+	failOn, err := parseFailOnVerdicts(failOnRaw)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		fmt.Fprintf(stderr, "error: --fail-on inválido: %v\n", err)
 		return 2
 	}
 
-	sched := probe.NewScheduler(probe.SchedulerConfig{})
-	res := sched.ProbeManual(context.Background(), host, port)
+	if len(positional) == 0 {
+		fmt.Fprintln(stderr, "uso: pqc-monitor probe [--quic] [--json] [--fail-on VEREDICTOS] HOST[:PORT] [HOST[:PORT]...]")
+		return 2
+	}
+
+	type targetSpec struct {
+		host string
+		port uint16
+	}
+	targets := make([]targetSpec, len(positional))
+	for i, raw := range positional {
+		h, p, err := probe.ParseHostPort(raw)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 2
+		}
+		targets[i] = targetSpec{host: h, port: p}
+	}
+
+	transport := model.TransportTCP
+	if quicMode {
+		transport = model.TransportQUIC
+	}
+
+	sched := newProbeSchedulerFn(probe.SchedulerConfig{})
+	results := make([]model.ProbeResult, len(targets))
+	var wg sync.WaitGroup
+	for i, tgt := range targets {
+		wg.Add(1)
+		go func(idx int, t targetSpec) {
+			defer wg.Done()
+			results[idx] = sched.ProbeManualWithTransport(context.Background(), t.host, t.port, transport)
+		}(i, tgt)
+	}
+	wg.Wait()
+
+	hasError := false
+	hasFailOn := false
+	for _, res := range results {
+		if res.Error != "" {
+			hasError = true
+		}
+		if len(failOn) > 0 {
+			v := model.Combine(res.ServerState, model.ClientDesconocido)
+			if _, hit := failOn[v]; hit {
+				hasFailOn = true
+			}
+		}
+	}
 
 	if jsonMode {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(res)
-		if res.Error != "" {
-			return 1
+		if len(results) == 1 {
+			_ = enc.Encode(results[0])
+		} else {
+			_ = enc.Encode(results)
 		}
-		return 0
+	} else {
+		for idx, res := range results {
+			if idx > 0 {
+				fmt.Fprintln(stdout)
+			}
+			if res.Error != "" {
+				fmt.Fprintf(stderr, "error sondeando %s:%d: %s\n", res.Host, res.Port, res.Error)
+				continue
+			}
+			printProbeText(stdout, res)
+		}
 	}
 
-	if res.Error != "" {
-		fmt.Fprintf(stderr, "error sondeando %s:%d: %s\n", host, port, res.Error)
+	if hasFailOn {
+		return exitCodeFailOn
+	}
+	if hasError {
 		return 1
 	}
-
-	printProbeText(stdout, res)
 	return 0
 }
 
 func printProbeText(w io.Writer, res model.ProbeResult) {
 	fmt.Fprintf(w, "Destino:     %s:%d\n", res.Host, res.Port)
+	if res.Transport != "" {
+		fmt.Fprintf(w, "Transporte:  %s\n", strings.ToUpper(res.Transport))
+	}
 	fmt.Fprintf(w, "Protocolo:   %s\n", strings.ToUpper(res.Protocol))
 	fmt.Fprintf(w, "Estado:      %s\n", res.ServerState)
 	if res.Reason != "" {

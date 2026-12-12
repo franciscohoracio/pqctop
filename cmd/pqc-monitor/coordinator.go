@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
+	"pqc-monitor/internal/capture"
 	"pqc-monitor/internal/clientcap"
 	"pqc-monitor/internal/model"
 	"pqc-monitor/internal/names"
@@ -13,9 +15,12 @@ import (
 	"pqc-monitor/internal/store"
 )
 
+const defaultPendingAttrTimeout = 30 * time.Second
+
 type destKey struct {
-	ip   string
-	port uint16
+	ip        string
+	port      uint16
+	transport string
 }
 
 type appProtoKey struct {
@@ -24,16 +29,29 @@ type appProtoKey struct {
 	proto string
 }
 
-// coordinator wires sockets.Poller, names.Resolver, probe.Scheduler, and clientcap.Detector into store.Store.
+type pendingObservation struct {
+	obs        capture.CapturedObservation
+	receivedAt time.Time
+}
+
+// coordinator wires sockets.Poller, names.Resolver, probe.Scheduler, clientcap.Detector,
+// and optional capture.Manager into store.Store.
 type coordinator struct {
-	poller   *sockets.Poller
-	resolver *names.Resolver
-	sched    *probe.Scheduler
-	detector *clientcap.Detector
-	st       *store.Store
+	poller         *sockets.Poller
+	resolver       *names.Resolver
+	sched          *probe.Scheduler
+	detector       *clientcap.Detector
+	st             *store.Store
+	captureMgr     *capture.Manager
+	now            func() time.Time
+	pendingTimeout time.Duration
 
 	mu          sync.Mutex
 	inFlightDst map[destKey]struct{}
+	pendingObs  []pendingObservation
+	obsLoopOnce sync.Once
+	capCancel   context.CancelFunc
+	capWG       sync.WaitGroup
 }
 
 func newCoordinator(
@@ -44,13 +62,298 @@ func newCoordinator(
 	st *store.Store,
 ) *coordinator {
 	return &coordinator{
-		poller:      poller,
-		resolver:    resolver,
-		sched:       sched,
-		detector:    detector,
-		st:          st,
-		inFlightDst: make(map[destKey]struct{}),
+		poller:         poller,
+		resolver:       resolver,
+		sched:          sched,
+		detector:       detector,
+		st:             st,
+		now:            time.Now,
+		pendingTimeout: defaultPendingAttrTimeout,
+		inFlightDst:    make(map[destKey]struct{}),
 	}
+}
+
+func (c *coordinator) withCapture(mgr *capture.Manager) *coordinator {
+	c.captureMgr = mgr
+	if mgr != nil && c.st != nil {
+		mgr.OnStatus(func(st model.CaptureStatus) {
+			c.st.SetCaptureStatus(st)
+		})
+		c.st.SetCaptureStatusProvider(mgr.Status)
+		c.st.SetCaptureStatus(mgr.Status())
+	}
+	return c
+}
+
+// SetCapture enables or disables passive handshake capture for this session.
+func (c *coordinator) SetCapture(ctx context.Context, enabled bool) model.CaptureStatus {
+	if c.captureMgr == nil {
+		st := model.CaptureStatus{
+			State:  model.CaptureStateNoDisponible,
+			Reason: "gestor de captura no configurado",
+		}
+		if c.st != nil {
+			c.st.SetCaptureStatus(st)
+		}
+		return st
+	}
+	if !enabled {
+		st := c.captureMgr.Stop()
+		if c.st != nil {
+			c.st.SetCaptureStatus(st)
+		}
+		return st
+	}
+	st := c.captureMgr.Start(ctx)
+	if c.st != nil {
+		c.st.SetCaptureStatus(st)
+	}
+	if st.State == model.CaptureStateActiva {
+		c.startObservationLoop(ctx)
+	}
+	return st
+}
+
+// CaptureStatus returns the current passive capture status.
+func (c *coordinator) CaptureStatus() model.CaptureStatus {
+	if c.captureMgr != nil {
+		return c.captureMgr.Status()
+	}
+	if c.st != nil {
+		return c.st.CaptureStatus()
+	}
+	return model.CaptureStatus{State: model.CaptureStateDesactivada}
+}
+
+func (c *coordinator) startObservationLoop(ctx context.Context) {
+	if c.captureMgr == nil {
+		return
+	}
+	c.obsLoopOnce.Do(func() {
+		loopCtx, cancel := context.WithCancel(ctx)
+		c.mu.Lock()
+		c.capCancel = cancel
+		c.mu.Unlock()
+		c.capWG.Add(1)
+		go func() {
+			defer c.capWG.Done()
+			c.runObservationLoop(loopCtx)
+		}()
+	})
+}
+
+func (c *coordinator) stopCaptureLoop() {
+	c.mu.Lock()
+	cancel := c.capCancel
+	c.capCancel = nil
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if c.captureMgr != nil {
+		c.captureMgr.Stop()
+	}
+	c.capWG.Wait()
+}
+
+func (c *coordinator) runObservationLoop(ctx context.Context) {
+	tick := time.NewTicker(1 * time.Second)
+	defer tick.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case obs, ok := <-c.captureMgr.Observations():
+			if !ok {
+				return
+			}
+			c.handleObservation(ctx, obs)
+		case <-tick.C:
+			c.flushPendingObservations(ctx)
+		}
+	}
+}
+
+// handleObservation attributes a captured handshake observation to its connection/process,
+// triggering an immediate poll on miss and queuing up to 30s before recording as "sin atribuir".
+func (c *coordinator) handleObservation(ctx context.Context, capObs capture.CapturedObservation) {
+	if c.poller != nil {
+		if match, ok := c.poller.Lookup(capObs.Flow); ok {
+			c.applyAttributedObservation(ctx, match, capObs)
+			return
+		}
+		// Miss: request an immediate out-of-band poll (rate-limited to 1/s inside Poller).
+		polled, conns, err := c.poller.RequestPoll(ctx)
+		if err == nil && polled && len(conns) > 0 && c.st != nil {
+			c.st.UpsertConnections(conns)
+		}
+		if match, ok := c.poller.Lookup(capObs.Flow); ok {
+			c.applyAttributedObservation(ctx, match, capObs)
+			return
+		}
+	}
+
+	c.mu.Lock()
+	c.pendingObs = append(c.pendingObs, pendingObservation{
+		obs:        capObs,
+		receivedAt: c.now(),
+	})
+	c.mu.Unlock()
+}
+
+// flushPendingObservations retries attribution for queued observations and promotes expired
+// ones (>= 30s) to the inventory under app "sin atribuir".
+func (c *coordinator) flushPendingObservations(ctx context.Context) {
+	c.mu.Lock()
+	if len(c.pendingObs) == 0 {
+		c.mu.Unlock()
+		return
+	}
+	pending := c.pendingObs
+	c.pendingObs = nil
+	c.mu.Unlock()
+
+	now := c.now()
+	var remaining []pendingObservation
+
+	for _, p := range pending {
+		if c.poller != nil {
+			if match, ok := c.poller.Lookup(p.obs.Flow); ok {
+				c.applyAttributedObservation(ctx, match, p.obs)
+				continue
+			}
+		}
+		if now.Sub(p.receivedAt) >= c.pendingTimeout {
+			unattrib := sockets.FlowMatch{
+				AppName:    store.UnattributedAppLabel,
+				Transport:  p.obs.Flow.Transport,
+				LocalIP:    p.obs.Flow.LocalIP,
+				LocalPort:  p.obs.Flow.LocalPort,
+				RemoteIP:   p.obs.Flow.RemoteIP,
+				RemotePort: p.obs.Flow.RemotePort,
+			}
+			c.applyAttributedObservation(ctx, unattrib, p.obs)
+			continue
+		}
+		remaining = append(remaining, p)
+	}
+
+	if len(remaining) > 0 {
+		c.mu.Lock()
+		c.pendingObs = append(remaining, c.pendingObs...)
+		c.mu.Unlock()
+	}
+}
+
+func (c *coordinator) applyAttributedObservation(ctx context.Context, match sockets.FlowMatch, capObs capture.CapturedObservation) {
+	if c.st == nil {
+		return
+	}
+	tr := normalizeCoordTransport(match.Transport)
+	if match.Transport == "" {
+		tr = normalizeCoordTransport(capObs.Flow.Transport)
+	}
+	obsAt := capObs.Observation.ObservedAt
+	if obsAt.IsZero() {
+		obsAt = c.now().UTC()
+	}
+
+	tmpl := model.Connection{
+		PID:        match.PID,
+		AppName:    match.AppName,
+		Executable: match.Executable,
+		NoAccess:   match.NoAccess,
+		Transport:  tr,
+		LocalPort:  match.LocalPort,
+		RemoteIP:   match.RemoteIP,
+		RemotePort: match.RemotePort,
+		Active:     true,
+		FirstSeen:  obsAt,
+		LastSeen:   obsAt,
+	}
+	if tmpl.RemoteIP == "" {
+		tmpl.RemoteIP = capObs.Flow.RemoteIP
+	}
+	if tmpl.RemotePort == 0 {
+		tmpl.RemotePort = capObs.Flow.RemotePort
+	}
+	if tmpl.LocalPort == 0 {
+		tmpl.LocalPort = capObs.Flow.LocalPort
+	}
+
+	connKey := c.st.RecordObservation(tmpl, capObs.Observation)
+
+	// Enrich client app metadata asynchronously (observed support retains priority in store).
+	if c.detector != nil && tmpl.AppName != store.UnattributedAppLabel {
+		proto := protocolForPortAndTransport(tmpl.RemotePort, tr)
+		go func(app, exe, p string) {
+			cap := c.detector.Detect(ctx, p, app, exe)
+			c.st.SetClientCapability(exe, app, p, cap)
+		}(tmpl.AppName, tmpl.Executable, proto)
+	}
+
+	if c.sched == nil {
+		return
+	}
+
+	// Design D7: Confirm possible downgrade by probing the exact IP with the observed SNI and transport.
+	if needsDowngradeConfirmation(capObs.Observation) {
+		sni := capObs.Observation.SNI
+		if capObs.Observation.ECH {
+			// For ECH, outer SNI is the front name; still valid for connecting to the front.
+			sni = capObs.Observation.SNI
+		}
+		go func(ck store.ConnKey, ip string, port uint16, hostSNI, transport string) {
+			probeCtx, cancel := context.WithTimeout(ctx, probe.DefaultTimeout+time.Second)
+			defer cancel()
+			res := c.sched.ProbeFresh(probeCtx, ip, port, hostSNI, transport)
+			c.st.SetProbeResultForConn(ck, res)
+		}(connKey, tmpl.RemoteIP, tmpl.RemotePort, sni, tr)
+		return
+	}
+
+	// If an observed non-ECH SNI arrived for a destination whose previous probe had no SNI or failed SNI,
+	// trigger a fresh probe with the observed SNI.
+	if sni := capObs.Observation.SNI; sni != "" && !capObs.Observation.ECH {
+		if existing, ok := c.st.GetConnection(connKey); ok {
+			if existing.Probe == nil || existing.Probe.SNIRequired || !strings.EqualFold(existing.Probe.SNI, sni) {
+				go func(ck store.ConnKey, ip string, port uint16, hostSNI, transport string) {
+					probeCtx, cancel := context.WithTimeout(ctx, probe.DefaultTimeout+time.Second)
+					defer cancel()
+					res := c.sched.ProbeFresh(probeCtx, ip, port, hostSNI, transport)
+					c.st.SetProbeResultForConn(ck, res)
+				}(connKey, tmpl.RemoteIP, tmpl.RemotePort, sni, tr)
+			}
+		}
+	}
+}
+
+func needsDowngradeConfirmation(obs model.Observation) bool {
+	if !obs.HasNegotiatedResult() {
+		return false
+	}
+	// Already negotiated PQC or legacy -> no downgrade confirmation needed.
+	if (obs.TLSVersion > 0 && obs.TLSVersion <= model.TLSVersion12) || model.IsLegacySSHKEX(obs.SelectedKEX) {
+		return false
+	}
+	if model.IsPQCTLSCurve(obs.SelectedGroupID) || model.IsPQCTLSGroupName(obs.SelectedGroup) || model.IsPQCSSHKEX(obs.SelectedKEX) {
+		return false
+	}
+	// TLS/QUIC or SSH: client offered PQC, classical negotiated.
+	if obs.ClientOfferedPQC {
+		return true
+	}
+	// SSH: observed server KEXINIT did not advertise PQC KEX.
+	if len(obs.SSHServerKEX) > 0 {
+		for _, alg := range obs.SSHServerKEX {
+			if model.IsPQCSSHKEX(alg) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // pollAndEnrichOnce executes one poll and enriches all connections concurrently.
@@ -61,7 +364,20 @@ func (c *coordinator) pollAndEnrichOnce(ctx context.Context) error {
 		return err
 	}
 	c.st.UpsertConnections(conns)
+	c.flushPendingObservations(ctx)
 	c.resolver.RefreshDNSCache()
+
+	// Collect any already-known observed SNIs from the store so probes use them.
+	snapNow := c.st.Snapshot()
+	observedSNIByDest := make(map[destKey]string)
+	for _, sc := range snapNow.Connections {
+		if sc.NameSource == model.NameSourceSNIObservado && sc.Hostname != "" && !sc.ECHFront {
+			dk := destKey{ip: sc.RemoteIP, port: sc.RemotePort, transport: normalizeCoordTransport(sc.Transport)}
+			if _, ok := observedSNIByDest[dk]; !ok {
+				observedSNIByDest[dk] = sc.Hostname
+			}
+		}
+	}
 
 	// 1. Resolve unique IPs concurrently (capped at 16) before probing so SNI is populated when available.
 	uniqueIPs := make(map[string]struct{})
@@ -93,18 +409,23 @@ func (c *coordinator) pollAndEnrichOnce(ctx context.Context) error {
 	}
 	nameWG.Wait()
 
-	// 2. Probe unique destinations and detect client capabilities concurrently.
+	// 2. Probe unique (ip, port, transport) destinations and detect client capabilities concurrently.
 	uniqueDests := make(map[destKey]string)
 	for _, conn := range conns {
-		dk := destKey{ip: conn.RemoteIP, port: conn.RemotePort}
+		tr := normalizeCoordTransport(conn.Transport)
+		dk := destKey{ip: conn.RemoteIP, port: conn.RemotePort, transport: tr}
 		if _, exists := uniqueDests[dk]; !exists {
-			uniqueDests[dk] = resolvedByIP[conn.RemoteIP]
+			host := observedSNIByDest[dk]
+			if host == "" {
+				host = resolvedByIP[conn.RemoteIP]
+			}
+			uniqueDests[dk] = host
 		}
 	}
 
 	uniqueApps := make(map[appProtoKey]struct{})
 	for _, conn := range conns {
-		proto := protocolForPort(conn.RemotePort)
+		proto := protocolForPortAndTransport(conn.RemotePort, conn.Transport)
 		uniqueApps[appProtoKey{exe: conn.Executable, app: conn.AppName, proto: proto}] = struct{}{}
 	}
 
@@ -130,7 +451,7 @@ func (c *coordinator) pollAndEnrichOnce(ctx context.Context) error {
 			}
 			defer c.clearInFlight(target)
 
-			res := c.sched.Probe(ctx, target.ip, target.port, host)
+			res := c.sched.ProbeWithTransport(ctx, target.ip, target.port, host, target.transport)
 			c.st.SetProbeResult(target.ip, target.port, res)
 		}(dk, hostname)
 	}
@@ -165,6 +486,7 @@ func (c *coordinator) runBackground(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			c.stopCaptureLoop()
 			return
 		case <-ticker.C:
 			pollTick()
@@ -188,7 +510,21 @@ func (c *coordinator) clearInFlight(dk destKey) {
 	delete(c.inFlightDst, dk)
 }
 
+func normalizeCoordTransport(t string) string {
+	if strings.EqualFold(strings.TrimSpace(t), model.TransportQUIC) {
+		return model.TransportQUIC
+	}
+	return model.TransportTCP
+}
+
 func protocolForPort(port uint16) string {
+	return protocolForPortAndTransport(port, model.TransportTCP)
+}
+
+func protocolForPortAndTransport(port uint16, transport string) string {
+	if normalizeCoordTransport(transport) == model.TransportQUIC {
+		return "tls"
+	}
 	for _, p := range probe.DefaultSSHPorts {
 		if port == p {
 			return "ssh"
@@ -196,6 +532,3 @@ func protocolForPort(port uint16) string {
 	}
 	return "tls"
 }
-
-// unused helper check: ensures model is referenced if needed.
-var _ = model.VerdictIndeterminado

@@ -14,26 +14,44 @@ import (
 // DefaultDebounce is the minimum grouping window for store update notifications (spec: 500 ms).
 const DefaultDebounce = 500 * time.Millisecond
 
-// ConnKey uniquely identifies an (app, host, port) entry in the session store.
+// UnattributedAppLabel is used when a captured handshake cannot be matched to any process within 30s.
+const UnattributedAppLabel = "sin atribuir"
+
+// ConnKey uniquely identifies an (app, host, port, transport) entry in the session store.
 type ConnKey struct {
 	App        string
 	RemoteIP   string
 	RemotePort uint16
+	Transport  string
+}
+
+type obsClientKey struct {
+	app   string
+	proto string
+}
+
+type obsClientStats struct {
+	handshakes int
+	offeredPQC bool
 }
 
 // Store owns the in-memory session inventory, recalculates verdicts via model pure functions,
-// and publishes debounced snapshots to subscribers (SSE clients).
+// aggregates observed client capabilities, and publishes debounced snapshots to subscribers.
 type Store struct {
 	debounce time.Duration
 	now      func() time.Time
 
-	mu          sync.RWMutex
-	conns       map[ConnKey]*model.Connection
-	subscribers map[int]chan model.Snapshot
-	nextSubID   int
-	timer       *time.Timer
-	dirty       bool
-	closed      bool
+	mu                  sync.RWMutex
+	conns               map[ConnKey]*model.Connection
+	obsClientCaps       map[obsClientKey]*obsClientStats
+	observedSNIByIP     map[string]string
+	captureStatus       model.CaptureStatus
+	captureStatusGetter func() model.CaptureStatus
+	subscribers         map[int]chan model.Snapshot
+	nextSubID      int
+	timer          *time.Timer
+	dirty          bool
+	closed         bool
 }
 
 // Option configures a Store.
@@ -60,9 +78,14 @@ func WithClock(fn func() time.Time) Option {
 // New creates an empty Store.
 func New(opts ...Option) *Store {
 	s := &Store{
-		debounce:    DefaultDebounce,
-		now:         time.Now,
-		conns:       make(map[ConnKey]*model.Connection),
+		debounce:        DefaultDebounce,
+		now:             time.Now,
+		conns:           make(map[ConnKey]*model.Connection),
+		obsClientCaps:   make(map[obsClientKey]*obsClientStats),
+		observedSNIByIP: make(map[string]string),
+		captureStatus: model.CaptureStatus{
+			State: model.CaptureStateDesactivada,
+		},
 		subscribers: make(map[int]chan model.Snapshot),
 	}
 	for _, opt := range opts {
@@ -71,25 +94,68 @@ func New(opts ...Option) *Store {
 	return s
 }
 
-// KeyFor computes the deduplication key for a connection.
-func KeyFor(c model.Connection) ConnKey {
-	app := c.Executable
-	if app == "" {
-		if c.NoAccess {
-			app = fmt.Sprintf("sin acceso:%d", c.PID)
-		} else {
-			app = c.AppName
-		}
-	}
-	return ConnKey{
-		App:        app,
-		RemoteIP:   c.RemoteIP,
-		RemotePort: c.RemotePort,
+func normalizeTransport(t string) string {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "quic", "udp":
+		return model.TransportQUIC
+	default:
+		return model.TransportTCP
 	}
 }
 
+func appIdentity(exe, appName string, noAccess bool, pid int32) string {
+	if exe != "" {
+		return exe
+	}
+	if noAccess {
+		return fmt.Sprintf("sin acceso:%d", pid)
+	}
+	return appName
+}
+
+// KeyFor computes the deduplication key for a connection.
+func KeyFor(c model.Connection) ConnKey {
+	return ConnKey{
+		App:        appIdentity(c.Executable, c.AppName, c.NoAccess, c.PID),
+		RemoteIP:   c.RemoteIP,
+		RemotePort: c.RemotePort,
+		Transport:  normalizeTransport(c.Transport),
+	}
+}
+
+// SetCaptureStatus updates the passive capture status included in snapshots.
+func (s *Store) SetCaptureStatus(st model.CaptureStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st.State == "" {
+		st.State = model.CaptureStateDesactivada
+	}
+	s.captureStatus = st
+	s.scheduleNotifyLocked()
+}
+
+// SetCaptureStatusProvider registers a live status getter used when constructing snapshots
+// so fast-changing metrics (packets_per_sec, dropped) are always up to date without SSE churn.
+func (s *Store) SetCaptureStatusProvider(fn func() model.CaptureStatus) {
+	s.mu.Lock()
+	s.captureStatusGetter = fn
+	s.mu.Unlock()
+}
+
+// CaptureStatus returns the current capture status stored in the session.
+func (s *Store) CaptureStatus() model.CaptureStatus {
+	s.mu.RLock()
+	getter := s.captureStatusGetter
+	st := s.captureStatus
+	s.mu.RUnlock()
+	if getter != nil {
+		return getter()
+	}
+	return st
+}
+
 // UpsertConnections merges polled connections into the store, preserving existing hostnames,
-// probe results, and client capabilities. Returns newly added keys.
+// probe results, observations, and client capabilities. Returns newly added keys.
 func (s *Store) UpsertConnections(polled []model.Connection) []ConnKey {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -98,6 +164,7 @@ func (s *Store) UpsertConnections(polled []model.Connection) []ConnKey {
 	changed := false
 
 	for _, incoming := range polled {
+		incoming.Transport = normalizeTransport(incoming.Transport)
 		key := KeyFor(incoming)
 		existing, ok := s.conns[key]
 		if !ok {
@@ -108,6 +175,16 @@ func (s *Store) UpsertConnections(polled []model.Connection) []ConnKey {
 					Source:  "sin datos",
 				}
 			}
+			// Apply IP-level observed SNI fallback only if this connection has no hostname yet.
+			if c.Hostname == "" {
+				if sni, has := s.observedSNIByIP[c.RemoteIP]; has && sni != "" {
+					c.Hostname = sni
+					c.NameSource = model.NameSourceSNIObservado
+					c.NameConfidence = model.NameConfidenceAlta
+				}
+			}
+			// Apply observed client capability if already recorded for this app+protocol.
+			s.applyObservedClientLocked(&c, inferConnProtocol(&c))
 			recalculateLocked(&c)
 			s.conns[key] = &c
 			added = append(added, key)
@@ -119,10 +196,14 @@ func (s *Store) UpsertConnections(polled []model.Connection) []ConnKey {
 		if existing.Active != incoming.Active ||
 			!existing.LastSeen.Equal(incoming.LastSeen) ||
 			existing.PID != incoming.PID ||
+			(incoming.LocalPort != 0 && existing.LocalPort != incoming.LocalPort) ||
 			(existing.Executable == "" && incoming.Executable != "") {
 			existing.Active = incoming.Active
 			existing.LastSeen = incoming.LastSeen
 			existing.PID = incoming.PID
+			if incoming.LocalPort != 0 {
+				existing.LocalPort = incoming.LocalPort
+			}
 			if existing.Executable == "" && incoming.Executable != "" {
 				existing.Executable = incoming.Executable
 			}
@@ -144,9 +225,11 @@ func (s *Store) UpsertConnections(polled []model.Connection) []ConnKey {
 			changed = true
 		}
 		if incoming.Client.Support != "" && incoming.Client.Support != model.ClientDesconocido {
-			existing.Client = incoming.Client
-			recalculateLocked(existing)
-			changed = true
+			if existing.Client.Confidence != model.ClientConfidenceObservada {
+				existing.Client = incoming.Client
+				recalculateLocked(existing)
+				changed = true
+			}
 		}
 	}
 
@@ -156,8 +239,138 @@ func (s *Store) UpsertConnections(polled []model.Connection) []ConnKey {
 	return added
 }
 
+// RecordObservation attaches a passive handshake observation to a connection (creating it if
+// needed, e.g. for short-lived connections, Windows QUIC flows, or "sin atribuir" flows),
+// updates per-connection SNI (with ECH handling) and per-(app, protocol) observed client
+// capability, and recalculates verdicts using model.Decide.
+func (s *Store) RecordObservation(connTemplate model.Connection, obs model.Observation) ConnKey {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if connTemplate.Transport == "" {
+		connTemplate.Transport = obs.Transport
+	}
+	connTemplate.Transport = normalizeTransport(connTemplate.Transport)
+	if obs.Transport == "" {
+		obs.Transport = connTemplate.Transport
+	}
+	if obs.ObservedAt.IsZero() {
+		obs.ObservedAt = s.now().UTC()
+	}
+
+	key := KeyFor(connTemplate)
+	c, exists := s.conns[key]
+	if !exists {
+		cp := connTemplate
+		if cp.FirstSeen.IsZero() {
+			cp.FirstSeen = obs.ObservedAt
+		}
+		if cp.LastSeen.IsZero() {
+			cp.LastSeen = obs.ObservedAt
+		}
+		if cp.Client.Support == "" {
+			cp.Client = model.ClientCapability{
+				Support: model.ClientDesconocido,
+				Source:  "sin datos",
+			}
+		}
+		s.conns[key] = &cp
+		c = &cp
+	} else {
+		if obs.ObservedAt.After(c.LastSeen) {
+			c.LastSeen = obs.ObservedAt
+		}
+		if connTemplate.LocalPort != 0 {
+			c.LocalPort = connTemplate.LocalPort
+		}
+		if c.PID == 0 && connTemplate.PID != 0 {
+			c.PID = connTemplate.PID
+		}
+		if c.Executable == "" && connTemplate.Executable != "" {
+			c.Executable = connTemplate.Executable
+		}
+	}
+
+	c.ObservedHandshakes++
+	obsCopy := cloneObservation(obs)
+	// Preserve a complete observation over a later partial timeout.
+	if !obsCopy.Partial || c.Observation == nil || c.Observation.Partial {
+		c.Observation = &obsCopy
+	}
+
+	// SNI assignment per design D6 & spec passive-capture/connection-discovery:
+	// - Assigned specifically to this connection with source sni-observado (alta), marking ECH.
+	// - For other connections on the same IP, only used as a candidate when they have no hostname.
+	if sni := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(obs.SNI), ".")); sni != "" {
+		if obs.ECH {
+			// ECH outer SNI is marked as the ECH front name, not the real inner service name.
+			c.ECHFront = true
+			if c.Hostname == "" || c.NameSource != model.NameSourceSNIObservado {
+				c.Hostname = sni
+				c.NameSource = model.NameSourceSNIObservado
+				c.NameConfidence = model.NameConfidenceAlta
+			}
+		} else {
+			c.ECHFront = false
+			c.Hostname = sni
+			c.NameSource = model.NameSourceSNIObservado
+			c.NameConfidence = model.NameConfidenceAlta
+			if _, has := s.observedSNIByIP[c.RemoteIP]; !has {
+				s.observedSNIByIP[c.RemoteIP] = sni
+			}
+			for _, other := range s.conns {
+				if other != c && other.RemoteIP == c.RemoteIP && other.Hostname == "" {
+					other.Hostname = sni
+					other.NameSource = model.NameSourceSNIObservado
+					other.NameConfidence = model.NameConfidenceAlta
+				}
+			}
+		}
+	}
+
+	// Aggregate observed client capability per (executable/app, protocol), where QUIC counts as TLS.
+	proto := obsProtocol(obs, c)
+	if c.AppName != UnattributedAppLabel && proto != "" {
+		appKey := appIdentity(c.Executable, c.AppName, c.NoAccess, c.PID)
+		ck := obsClientKey{app: appKey, proto: proto}
+		st, ok := s.obsClientCaps[ck]
+		if !ok {
+			st = &obsClientStats{}
+			s.obsClientCaps[ck] = st
+		}
+		st.handshakes++
+		if obs.ClientOfferedPQC {
+			st.offeredPQC = true
+		}
+		// Update all connections belonging to this (app, proto) so observed capability overrides estimates.
+		for _, other := range s.conns {
+			if appIdentity(other.Executable, other.AppName, other.NoAccess, other.PID) == appKey &&
+				inferConnProtocol(other) == proto {
+				s.applyObservedClientLocked(other, proto)
+				recalculateLocked(other)
+			}
+		}
+	}
+
+	recalculateLocked(c)
+	s.scheduleNotifyLocked()
+	return key
+}
+
+// GetConnection returns a copy of the connection stored under key, if present.
+func (s *Store) GetConnection(key ConnKey) (model.Connection, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	key.Transport = normalizeTransport(key.Transport)
+	c, ok := s.conns[key]
+	if !ok {
+		return model.Connection{}, false
+	}
+	return cloneConnection(c), true
+}
+
 // SetHostname attaches a resolved hostname to all connections targeting ip when it improves
-// on the existing source (dns-cache > ptr > certificado).
+// on the existing source (sni-observado > dns-cache > ptr > certificado).
 func (s *Store) SetHostname(ip string, resolved names.ResolvedName) {
 	if strings.TrimSpace(resolved.Hostname) == "" {
 		return
@@ -184,30 +397,24 @@ func (s *Store) SetHostname(ip string, resolved names.ResolvedName) {
 	}
 }
 
-// SetProbeResult records a probe result for all connections to (ip, port), applying
-// certificate hostname fallback when no DNS/PTR hostname exists, and recalculates verdicts.
+// SetProbeResult records a probe result for all connections to (ip, port) matching res.Transport
+// (defaulting to tcp when empty), applying certificate hostname fallback when no hostname exists,
+// and recalculates verdicts.
 func (s *Store) SetProbeResult(ip string, port uint16, res model.ProbeResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	targetTransport := normalizeTransport(res.Transport)
+	if res.Transport == "" {
+		res.Transport = targetTransport
+	}
+
 	changed := false
 	for _, c := range s.conns {
-		if c.RemoteIP != ip || c.RemotePort != port {
+		if c.RemoteIP != ip || c.RemotePort != port || normalizeTransport(c.Transport) != targetTransport {
 			continue
 		}
-		copied := res
-		c.Probe = &copied
-
-		// Certificate SAN/CN fallback when no DNS/PTR name is present (task 4.5).
-		if c.Hostname == "" && res.Certificate != nil {
-			if certName := names.FromCertificate(res.Certificate); certName.Hostname != "" {
-				c.Hostname = certName.Hostname
-				c.NameSource = certName.Source
-				c.NameConfidence = certName.Confidence
-			}
-		}
-
-		recalculateLocked(c)
+		applyProbeLocked(c, res)
 		changed = true
 	}
 	if changed {
@@ -215,22 +422,77 @@ func (s *Store) SetProbeResult(ip string, port uint16, res model.ProbeResult) {
 	}
 }
 
-// SetClientCapability updates client capability for matching connections and recalculates verdicts.
+// SetProbeResultForConn records a probe result specifically for the connection identified by key
+// (e.g. a downgrade-confirmation probe targeted at a specific connection's observed SNI).
+func (s *Store) SetProbeResultForConn(key ConnKey, res model.ProbeResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key.Transport = normalizeTransport(key.Transport)
+	if res.Transport == "" {
+		res.Transport = key.Transport
+	}
+	c, ok := s.conns[key]
+	if !ok {
+		return
+	}
+	applyProbeLocked(c, res)
+	s.scheduleNotifyLocked()
+}
+
+func applyProbeLocked(c *model.Connection, res model.ProbeResult) {
+	copied := res
+	c.Probe = &copied
+
+	// Certificate SAN/CN fallback when no higher-priority name is present.
+	if c.Hostname == "" && res.Certificate != nil {
+		if certName := names.FromCertificate(res.Certificate); certName.Hostname != "" {
+			c.Hostname = certName.Hostname
+			c.NameSource = certName.Source
+			c.NameConfidence = certName.Confidence
+		}
+	}
+
+	recalculateLocked(c)
+}
+
+// SetClientCapability updates estimated client capability for matching connections and recalculates
+// verdicts. If an observed client capability exists for (app, protocol), it retains priority while
+// merging app metadata (AppName, Version, MinVersion, SourceURL).
 func (s *Store) SetClientCapability(exePath, appName, protocol string, cap model.ClientCapability) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	proto := strings.ToLower(strings.TrimSpace(protocol))
+	proto := normalizeClientProto(protocol)
 	changed := false
 	for _, c := range s.conns {
 		matchedApp := (exePath != "" && c.Executable == exePath) || (exePath == "" && c.AppName == appName)
 		if !matchedApp {
 			continue
 		}
-		if proto != "" && c.Probe != nil && c.Probe.Protocol != "" && !strings.EqualFold(c.Probe.Protocol, proto) {
+		if proto != "" && inferConnProtocol(c) != proto {
 			continue
 		}
-		c.Client = cap
+		if c.Client.Confidence == model.ClientConfidenceObservada {
+			// Observed capability has priority over estimates; preserve observed support/source
+			// while enriching metadata (AppName, Version, MinVersion, SourceURL) if missing.
+			merged := c.Client
+			if merged.AppName == "" && cap.AppName != "" {
+				merged.AppName = cap.AppName
+			}
+			if merged.Version == "" && cap.Version != "" {
+				merged.Version = cap.Version
+			}
+			if merged.MinVersion == "" && cap.MinVersion != "" {
+				merged.MinVersion = cap.MinVersion
+			}
+			if merged.SourceURL == "" && cap.SourceURL != "" {
+				merged.SourceURL = cap.SourceURL
+			}
+			c.Client = merged
+		} else {
+			c.Client = cap
+		}
 		recalculateLocked(c)
 		changed = true
 	}
@@ -239,7 +501,40 @@ func (s *Store) SetClientCapability(exePath, appName, protocol string, cap model
 	}
 }
 
-// Snapshot returns a point-in-time copy of all connections, aggregated apps, and summary metrics.
+func (s *Store) applyObservedClientLocked(c *model.Connection, proto string) {
+	if c.AppName == UnattributedAppLabel || proto == "" {
+		return
+	}
+	appKey := appIdentity(c.Executable, c.AppName, c.NoAccess, c.PID)
+	stats, ok := s.obsClientCaps[obsClientKey{app: appKey, proto: proto}]
+	if !ok || stats.handshakes == 0 {
+		return
+	}
+
+	support := model.ClientNoSoporta
+	if stats.offeredPQC {
+		support = model.ClientSoporta
+	}
+	label := fmt.Sprintf("observado (%d handshakes)", stats.handshakes)
+	if stats.handshakes == 1 {
+		label = "observado (1 handshake)"
+	}
+	prev := c.Client
+	c.Client = model.ClientCapability{
+		Protocol:   proto,
+		Support:    support,
+		Confidence: model.ClientConfidenceObservada,
+		Source:     label,
+		SourceURL:  prev.SourceURL,
+		AppName:    prev.AppName,
+		Version:    prev.Version,
+		MinVersion: prev.MinVersion,
+		Algorithm:  prev.Algorithm,
+	}
+}
+
+// Snapshot returns a point-in-time copy of all connections, aggregated apps, capture status,
+// and summary metrics.
 func (s *Store) Snapshot() model.Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -295,7 +590,6 @@ func (s *Store) scheduleNotifyLocked() {
 	}
 	s.dirty = true
 	if s.timer != nil {
-		// A timer is already scheduled for this debounce window.
 		return
 	}
 	s.timer = time.AfterFunc(s.debounce, s.flushNotify)
@@ -321,7 +615,6 @@ func (s *Store) flushNotify() {
 	s.mu.Unlock()
 
 	for _, ch := range subs {
-		// Non-blocking latest-wins delivery so slow SSE clients never block the store.
 		select {
 		case ch <- snap:
 		default:
@@ -340,25 +633,7 @@ func (s *Store) flushNotify() {
 func (s *Store) snapshotLocked() model.Snapshot {
 	conns := make([]model.Connection, 0, len(s.conns))
 	for _, c := range s.conns {
-		copied := *c
-		if c.Probe != nil {
-			p := *c.Probe
-			if c.Probe.Certificate != nil {
-				cert := *c.Probe.Certificate
-				if len(c.Probe.Certificate.DNSNames) > 0 {
-					cert.DNSNames = append([]string(nil), c.Probe.Certificate.DNSNames...)
-				}
-				p.Certificate = &cert
-			}
-			if len(c.Probe.SSHKEXAlgorithms) > 0 {
-				p.SSHKEXAlgorithms = append([]string(nil), c.Probe.SSHKEXAlgorithms...)
-			}
-			if len(c.Probe.SSHHostKeyAlgorithms) > 0 {
-				p.SSHHostKeyAlgorithms = append([]string(nil), c.Probe.SSHHostKeyAlgorithms...)
-			}
-			copied.Probe = &p
-		}
-		conns = append(conns, copied)
+		conns = append(conns, cloneConnection(c))
 	}
 
 	sort.Slice(conns, func(i, j int) bool {
@@ -372,16 +647,71 @@ func (s *Store) snapshotLocked() model.Snapshot {
 		if conns[i].RemoteIP != conns[j].RemoteIP {
 			return conns[i].RemoteIP < conns[j].RemoteIP
 		}
-		return conns[i].RemotePort < conns[j].RemotePort
+		if conns[i].RemotePort != conns[j].RemotePort {
+			return conns[i].RemotePort < conns[j].RemotePort
+		}
+		return conns[i].Transport < conns[j].Transport
 	})
+
+	capCopy := s.captureStatus
+	if s.captureStatusGetter != nil {
+		capCopy = s.captureStatusGetter()
+	}
+	if len(capCopy.Interfaces) > 0 {
+		capCopy.Interfaces = append([]string(nil), capCopy.Interfaces...)
+	}
 
 	apps := model.AggregateApps(conns)
 	return model.Snapshot{
 		GeneratedAt: s.now().UTC(),
+		Capture:     capCopy,
 		Summary:     model.ComputeSummary(apps, conns),
 		Apps:        apps,
 		Connections: conns,
 	}
+}
+
+func cloneConnection(c *model.Connection) model.Connection {
+	copied := *c
+	if c.Probe != nil {
+		p := *c.Probe
+		if c.Probe.Certificate != nil {
+			cert := *c.Probe.Certificate
+			if len(c.Probe.Certificate.DNSNames) > 0 {
+				cert.DNSNames = append([]string(nil), c.Probe.Certificate.DNSNames...)
+			}
+			p.Certificate = &cert
+		}
+		if len(c.Probe.SSHKEXAlgorithms) > 0 {
+			p.SSHKEXAlgorithms = append([]string(nil), c.Probe.SSHKEXAlgorithms...)
+		}
+		if len(c.Probe.SSHHostKeyAlgorithms) > 0 {
+			p.SSHHostKeyAlgorithms = append([]string(nil), c.Probe.SSHHostKeyAlgorithms...)
+		}
+		copied.Probe = &p
+	}
+	if c.Observation != nil {
+		o := cloneObservation(*c.Observation)
+		copied.Observation = &o
+	}
+	return copied
+}
+
+func cloneObservation(o model.Observation) model.Observation {
+	cp := o
+	if len(o.OfferedGroups) > 0 {
+		cp.OfferedGroups = append([]string(nil), o.OfferedGroups...)
+	}
+	if len(o.KeyShareGroups) > 0 {
+		cp.KeyShareGroups = append([]string(nil), o.KeyShareGroups...)
+	}
+	if len(o.SSHClientKEX) > 0 {
+		cp.SSHClientKEX = append([]string(nil), o.SSHClientKEX...)
+	}
+	if len(o.SSHServerKEX) > 0 {
+		cp.SSHServerKEX = append([]string(nil), o.SSHServerKEX...)
+	}
+	return cp
 }
 
 func recalculateLocked(c *model.Connection) {
@@ -399,23 +729,53 @@ func recalculateLocked(c *model.Connection) {
 		}
 	}
 
-	clientSupport := c.Client.Support
-	if clientSupport == "" {
-		clientSupport = model.ClientDesconocido
+	probeForDecision := c.Probe
+	if probeForDecision == nil {
+		probeForDecision = &model.ProbeResult{ServerState: serverState, Reason: serverReason}
 	}
 
-	c.Verdict, c.VerdictReason = model.CombineWithReason(serverState, serverReason, clientSupport)
-	c.VerdictLabel = c.Verdict.Label()
+	c.Verdict, c.Evidence, c.VerdictReason = model.Decide(serverState, c.Client, c.Observation, probeForDecision)
+	c.VerdictLabel = c.Verdict.LabelWithEvidence(c.Evidence)
 
 	displayApp := c.AppName
 	if c.Client.AppName != "" {
 		displayApp = c.Client.AppName
 	}
-	c.Action = model.RecommendedAction(c.Verdict, displayApp, c.Client.MinVersion, c.VerdictReason)
+	c.Action = model.RecommendedActionWithEvidence(c.Verdict, c.Evidence, displayApp, c.Client.MinVersion, c.VerdictReason)
+}
+
+func inferConnProtocol(c *model.Connection) string {
+	if c.Probe != nil && c.Probe.Protocol != "" {
+		return normalizeClientProto(c.Probe.Protocol)
+	}
+	if c.Observation != nil && c.Observation.Protocol != "" {
+		return normalizeClientProto(c.Observation.Protocol)
+	}
+	if c.RemotePort == 22 && normalizeTransport(c.Transport) == model.TransportTCP {
+		return "ssh"
+	}
+	return "tls"
+}
+
+func obsProtocol(obs model.Observation, c *model.Connection) string {
+	if obs.Protocol != "" {
+		return normalizeClientProto(obs.Protocol)
+	}
+	return inferConnProtocol(c)
+}
+
+func normalizeClientProto(proto string) string {
+	p := strings.ToLower(strings.TrimSpace(proto))
+	if p == "quic" {
+		return "tls"
+	}
+	return p
 }
 
 func nameSourceRank(src model.NameSource) int {
 	switch src {
+	case model.NameSourceSNIObservado:
+		return 4
 	case model.NameSourceDNSCache:
 		return 3
 	case model.NameSourcePTR:

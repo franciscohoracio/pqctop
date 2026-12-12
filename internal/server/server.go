@@ -8,23 +8,32 @@ import (
 	"net/http"
 	"strings"
 
+	"pqc-monitor/internal/model"
 	"pqc-monitor/internal/probe"
 	"pqc-monitor/internal/store"
 )
 
 // Config configures the local HTTP server handler.
 type Config struct {
-	Store     *store.Store
-	Scheduler *probe.Scheduler
-	Port      int
-	Token     string
-	StaticFS  fs.FS
+	Store       *store.Store
+	Scheduler   *probe.Scheduler
+	SetCapture  func(enabled bool) model.CaptureStatus
+	ToolVersion string
+	Port        int
+	Token       string
+	StaticFS    fs.FS
 }
 
 type probeRequest struct {
-	Target string `json:"target"`
-	Host   string `json:"host"`
-	Port   uint16 `json:"port"`
+	Target    string `json:"target"`
+	Host      string `json:"host"`
+	Port      uint16 `json:"port"`
+	Transport string `json:"transport"`
+	QUIC      bool   `json:"quic"`
+}
+
+type captureRequest struct {
+	Enabled bool `json:"enabled"`
 }
 
 // NewHandler constructs the protected HTTP handler serving the GUI, REST API, SSE, and exports.
@@ -48,7 +57,6 @@ func NewHandler(cfg Config) http.Handler {
 		w.Header().Set("Connection", "keep-alive")
 		w.WriteHeader(http.StatusOK)
 
-		// Send an initial comment and flush so clients immediately know the SSE stream is open.
 		_, _ = io.WriteString(w, ": connected\n\n")
 		flusher.Flush()
 
@@ -104,8 +112,31 @@ func NewHandler(cfg Config) http.Handler {
 			return
 		}
 
-		res := cfg.Scheduler.ProbeManual(r.Context(), host, port)
+		transport := model.TransportTCP
+		if req.QUIC || strings.EqualFold(strings.TrimSpace(req.Transport), model.TransportQUIC) {
+			transport = model.TransportQUIC
+		}
+
+		res := cfg.Scheduler.ProbeManualWithTransport(r.Context(), host, port, transport)
 		writeJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("POST /api/capture", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.SetCapture == nil {
+			writeJSON(w, http.StatusServiceUnavailable, model.CaptureStatus{
+				State:  model.CaptureStateNoDisponible,
+				Reason: "control de captura no configurado",
+			})
+			return
+		}
+		var req captureRequest
+		dec := json.NewDecoder(io.LimitReader(r.Body, 1024))
+		if err := dec.Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cuerpo JSON inválido"})
+			return
+		}
+		st := cfg.SetCapture(req.Enabled)
+		writeJSON(w, http.StatusOK, st)
 	})
 
 	mux.HandleFunc("GET /api/export", func(w http.ResponseWriter, r *http.Request) {
@@ -139,9 +170,19 @@ func NewHandler(cfg Config) http.Handler {
 			w.Header().Set("Content-Disposition", `attachment; filename="pqc-monitor-report.md"`)
 			_, _ = w.Write(data)
 
+		case "cbom", "cdx", "cyclonedx":
+			data, err := ExportCBOMWithOptions(snap, CBOMOptions{ToolVersion: cfg.ToolVersion})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/vnd.cyclonedx+json; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="pqc-monitor-cbom.cdx.json"`)
+			_, _ = w.Write(data)
+
 		default:
 			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "formato inválido: usa format=json, format=csv o format=md",
+				"error": "formato inválido: usa format=json, format=csv, format=md o format=cbom",
 			})
 		}
 	})

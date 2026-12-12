@@ -34,6 +34,16 @@ var pqcTLSCurves = map[uint16]string{
 	CurveX25519Kyber768Draft0: "X25519Kyber768Draft00",
 }
 
+var pqcTLSCurveNames = map[string]struct{}{
+	"MLKEM512":              {},
+	"MLKEM768":              {},
+	"MLKEM1024":             {},
+	"SecP256r1MLKEM768":     {},
+	"X25519MLKEM768":        {},
+	"SecP384r1MLKEM1024":    {},
+	"X25519Kyber768Draft00": {},
+}
+
 var pqcSSHKEX = map[string]struct{}{
 	"mlkem768x25519-sha256":             {},
 	"sntrup761x25519-sha512":            {},
@@ -51,6 +61,12 @@ func IsPQCTLSCurve(id uint16) bool {
 	return ok
 }
 
+// IsPQCTLSGroupName reports whether a TLS group name refers to a post-quantum or hybrid group.
+func IsPQCTLSGroupName(name string) bool {
+	_, ok := pqcTLSCurveNames[strings.TrimSpace(name)]
+	return ok
+}
+
 // PQCTLSCurveName returns the human-readable name for a PQC TLS group ID, if known.
 func PQCTLSCurveName(id uint16) (string, bool) {
 	name, ok := pqcTLSCurves[id]
@@ -60,6 +76,12 @@ func PQCTLSCurveName(id uint16) (string, bool) {
 // IsPQCSSHKEX reports whether an SSH KEX algorithm provides post-quantum key exchange.
 func IsPQCSSHKEX(alg string) bool {
 	_, ok := pqcSSHKEX[alg]
+	return ok
+}
+
+// IsLegacySSHKEX reports whether an SSH KEX algorithm is legacy (SHA-1).
+func IsLegacySSHKEX(alg string) bool {
+	_, ok := legacySSHKEX[alg]
 	return ok
 }
 
@@ -108,7 +130,7 @@ func ClassifyServer(p ProbeResult) (ServerState, string) {
 			if IsPQCSSHKEX(alg) {
 				return ServerStatePQC, ""
 			}
-			if _, isLegacy := legacySSHKEX[alg]; !isLegacy {
+			if !IsLegacySSHKEX(alg) {
 				hasNonLegacy = true
 			}
 		}
@@ -173,25 +195,105 @@ func CombineWithReason(server ServerState, reason string, client ClientSupport) 
 	}
 }
 
-// Severity returns the ordering rank of a Verdict from most severe (0) to least severe (6).
+// Decide computes the final Verdict, Evidence, and optional reason according to the
+// ordered rules of pqc-verdict:
+//   - If obs has a negotiated algorithm/version (EvidenceObservada):
+//     1. TLS <= 1.2 or legacy SSH KEX -> legacy
+//     2. Negotiated PQC group or SSH KEX -> protegida
+//     3. Possible downgrade detected -> posible-downgrade
+//     4. Client offered PQC -> sin-pqc-proveedor
+//     5. Server is clasico -> sin-pqc-proveedor
+//     6. Otherwise -> actualiza-app
+//   - Otherwise (EvidenceEstimada): delegates to CombineWithReason.
+func Decide(server ServerState, client ClientCapability, obs *Observation, probe *ProbeResult) (Verdict, Evidence, string) {
+	probeReason := ""
+	if probe != nil {
+		probeReason = probe.Reason
+	}
+
+	if !obs.HasNegotiatedResult() {
+		v, r := CombineWithReason(server, probeReason, client.Support)
+		return v, EvidenceEstimada, r
+	}
+
+	// Rule 1: TLS <= 1.2 or legacy SSH KEX -> legacy.
+	if (obs.TLSVersion > 0 && obs.TLSVersion <= TLSVersion12) || IsLegacySSHKEX(obs.SelectedKEX) {
+		return VerdictLegacy, EvidenceObservada, ""
+	}
+
+	// Rule 2: Negotiated PQC group or SSH KEX -> protegida.
+	if IsPQCTLSCurve(obs.SelectedGroupID) || IsPQCTLSGroupName(obs.SelectedGroup) || IsPQCSSHKEX(obs.SelectedKEX) {
+		return VerdictProtegida, EvidenceObservada, ""
+	}
+
+	// Rule 3: Possible downgrade detection.
+	if isPossibleDowngrade(obs, probe) {
+		return VerdictPosibleDowngrade, EvidenceObservada, "se negoció un algoritmo clásico pese a que el sondeo confirma soporte PQC en el servidor"
+	}
+
+	// Rule 4: Client offered PQC -> sin-pqc-proveedor.
+	if obs.ClientOfferedPQC {
+		return VerdictSinPQCProveedor, EvidenceObservada, ""
+	}
+
+	// Rule 5: Server is clasico -> sin-pqc-proveedor.
+	if server == ServerStateClasico || (probe != nil && probe.ServerState == ServerStateClasico) {
+		return VerdictSinPQCProveedor, EvidenceObservada, ""
+	}
+
+	// Rule 6: Remainder -> actualiza-app.
+	return VerdictActualizaApp, EvidenceObservada, ""
+}
+
+func isPossibleDowngrade(obs *Observation, probe *ProbeResult) bool {
+	if obs == nil || probe == nil || probe.ServerState != ServerStatePQC {
+		return false
+	}
+	// Negotiated algorithm must be classical (already ruled out PQC in rule 2, check defensively).
+	if IsPQCTLSCurve(obs.SelectedGroupID) || IsPQCTLSGroupName(obs.SelectedGroup) || IsPQCSSHKEX(obs.SelectedKEX) {
+		return false
+	}
+	// TLS/QUIC or SSH: client offered PQC, classical negotiated, active probe confirmed PQC.
+	if obs.ClientOfferedPQC {
+		return true
+	}
+	// SSH special rule: observed server KEXINIT does not announce PQC KEX, but active probe does.
+	if len(obs.SSHServerKEX) > 0 {
+		serverAnnouncedPQC := false
+		for _, alg := range obs.SSHServerKEX {
+			if IsPQCSSHKEX(alg) {
+				serverAnnouncedPQC = true
+				break
+			}
+		}
+		if !serverAnnouncedPQC {
+			return true
+		}
+	}
+	return false
+}
+
+// Severity returns the ordering rank of a Verdict from most severe (0) to least severe (7).
 func Severity(v Verdict) int {
 	switch v {
 	case VerdictSinCifrar:
 		return 0
-	case VerdictLegacy:
+	case VerdictPosibleDowngrade:
 		return 1
-	case VerdictActualizaApp:
+	case VerdictLegacy:
 		return 2
-	case VerdictSinPQCProveedor:
+	case VerdictActualizaApp:
 		return 3
-	case VerdictServidorListo:
+	case VerdictSinPQCProveedor:
 		return 4
-	case VerdictProtegida:
+	case VerdictServidorListo:
 		return 5
-	case VerdictIndeterminado:
+	case VerdictProtegida:
 		return 6
-	default:
+	case VerdictIndeterminado:
 		return 7
+	default:
+		return 8
 	}
 }
 
@@ -231,15 +333,25 @@ func IsWithoutPQC(v Verdict) bool {
 	}
 }
 
-// RecommendedAction returns an actionable Spanish message for a verdict.
-// When verdict is VerdictActualizaApp and minVersion is known, the message includes it.
+// RecommendedAction returns an actionable Spanish message for an estimated verdict.
 func RecommendedAction(verdict Verdict, appName, minVersion, reason string) string {
+	return RecommendedActionWithEvidence(verdict, EvidenceEstimada, appName, minVersion, reason)
+}
+
+// RecommendedActionWithEvidence returns an actionable Spanish message for a verdict,
+// reflecting whether protection was observed or estimated.
+func RecommendedActionWithEvidence(verdict Verdict, evidence Evidence, appName, minVersion, reason string) string {
 	app := strings.TrimSpace(appName)
 	minVer := strings.TrimSpace(minVersion)
 
 	switch verdict {
 	case VerdictProtegida:
+		if evidence == EvidenceObservada {
+			return "Protección confirmada mediante negociación PQC observada."
+		}
 		return "Protección probable contra harvest now, decrypt later (no se observa la negociación real)."
+	case VerdictPosibleDowngrade:
+		return "Se negoció un grupo clásico pese a que ambos lados soportan PQC; revisa proxies de inspección TLS, balanceadores con configuraciones heterogéneas o un posible ataque de downgrade en la red."
 	case VerdictActualizaApp:
 		target := "la aplicación"
 		if app != "" {

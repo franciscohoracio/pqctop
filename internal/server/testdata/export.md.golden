@@ -5,9 +5,10 @@ Generado: 2026-12-12T12:00:00Z
 ## Resumen
 
 - **Apps vistas:** 2
-- **Conexiones protegidas (probable):** 50.0% (1/2)
+- **Conexiones protegidas:** 50.0% (1/2; 0 confirmadas)
 - **Apps por actualizar:** 0
 - **Destinos sin PQC:** 1
+- **Posibles downgrades:** 0
 - **Cobertura:** 100.0%
 
 ## Aplicaciones por riesgo
@@ -19,8 +20,8 @@ Generado: 2026-12-12T12:00:00Z
 
 ## Limitaciones
 
-- **Capacidad medida vs. negociación observada:** pqc-monitor mide la capacidad del servidor mediante un sondeo independiente y estima la capacidad del cliente; no captura paquetes ni observa la negociación real. El veredicto `protegida` indica siempre protección **probable**, no confirmada.
-- **Sin soporte de QUIC / HTTP/3 (UDP):** solo se inspeccionan conexiones TCP.
-- **Sin privilegios de administrador:** los procesos protegidos o de otros usuarios aparecen como `sin acceso`.
-- **Nombres de host aproximados:** en macOS y Linux los nombres obtenidos por PTR o certificado son aproximados (`≈`).
+- **Capacidad estimada vs. negociación observada:** por defecto pqc-monitor mide la capacidad del servidor mediante sondeo y estima la del cliente (`protegida` es **probable**). La negociación real solo se confirma (`observada`) cuando se activa la captura pasiva opcional (`--capture` o interruptor en la GUI), limitada en memoria a metadatos de handshake.
+- **QUIC / HTTP/3 (UDP):** en macOS y Linux se descubren sockets UDP conectados hacia los puertos QUIC configurados; en Windows requieren la captura pasiva activa.
+- **Sin elevación de privilegios:** la herramienta nunca pide privilegios de administrador; los procesos protegidos o de otros usuarios aparecen como `sin acceso`.
+- **Nombres de host aproximados:** en macOS y Linux los nombres obtenidos por PTR o certificado son aproximados (`≈`); el SNI observado por captura tiene confianza alta.
 - **Sondeos SSH:** cierran antes de autenticar, pero dejan entradas `[preauth]` en el log del servidor remoto.

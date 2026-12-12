@@ -2,6 +2,41 @@ package model
 
 import "time"
 
+// Transport identifiers for connections and probes.
+const (
+	TransportTCP  = "tcp"
+	TransportQUIC = "quic"
+)
+
+// Evidence indicates whether a verdict is based on an observed handshake or an estimate.
+type Evidence string
+
+const (
+	EvidenceObservada Evidence = "observada"
+	EvidenceEstimada  Evidence = "estimada"
+)
+
+// CaptureState represents the runtime state of optional passive handshake capture.
+type CaptureState string
+
+const (
+	CaptureStateDesactivada  CaptureState = "desactivada"
+	CaptureStateActiva       CaptureState = "activa"
+	CaptureStateNoDisponible CaptureState = "no-disponible"
+)
+
+// CaptureStatus exposes passive capture status and metrics in the session snapshot.
+type CaptureStatus struct {
+	State         CaptureState `json:"state"`
+	Interfaces    []string     `json:"interfaces,omitempty"`
+	Reason        string       `json:"reason,omitempty"`
+	Instructions  string       `json:"instructions,omitempty"`
+	PacketsPerSec float64      `json:"packets_per_sec,omitempty"`
+	Dropped       uint64       `json:"dropped,omitempty"`
+	CPUWarning    bool         `json:"cpu_warning,omitempty"`
+	CPUWarningMsg string       `json:"cpu_warning_msg,omitempty"`
+}
+
 // ServerState classifies the PQC posture of a remote destination.
 type ServerState string
 
@@ -15,24 +50,67 @@ const (
 	ServerStateExcluido    ServerState = "excluido"
 )
 
-// Verdict combines ServerState and ClientCapability into an actionable outcome.
+// Verdict combines ServerState, ClientCapability, and optional Observation into an actionable outcome.
 type Verdict string
 
 const (
-	VerdictProtegida       Verdict = "protegida"
-	VerdictActualizaApp    Verdict = "actualiza-app"
-	VerdictServidorListo   Verdict = "servidor-listo"
-	VerdictSinPQCProveedor Verdict = "sin-pqc-proveedor"
-	VerdictLegacy          Verdict = "legacy"
-	VerdictSinCifrar       Verdict = "sin-cifrar"
-	VerdictIndeterminado   Verdict = "indeterminado"
+	VerdictProtegida        Verdict = "protegida"
+	VerdictPosibleDowngrade Verdict = "posible-downgrade"
+	VerdictActualizaApp     Verdict = "actualiza-app"
+	VerdictServidorListo    Verdict = "servidor-listo"
+	VerdictSinPQCProveedor  Verdict = "sin-pqc-proveedor"
+	VerdictLegacy           Verdict = "legacy"
+	VerdictSinCifrar        Verdict = "sin-cifrar"
+	VerdictIndeterminado    Verdict = "indeterminado"
 )
 
-// Label returns a user-facing Spanish label that preserves honest framing.
+// AllVerdicts returns the canonical list of valid verdict values in severity order.
+func AllVerdicts() []Verdict {
+	return []Verdict{
+		VerdictSinCifrar,
+		VerdictPosibleDowngrade,
+		VerdictLegacy,
+		VerdictActualizaApp,
+		VerdictSinPQCProveedor,
+		VerdictServidorListo,
+		VerdictProtegida,
+		VerdictIndeterminado,
+	}
+}
+
+// IsValidVerdict reports whether v is a known verdict identifier.
+func IsValidVerdict(v Verdict) bool {
+	switch v {
+	case VerdictProtegida,
+		VerdictPosibleDowngrade,
+		VerdictActualizaApp,
+		VerdictServidorListo,
+		VerdictSinPQCProveedor,
+		VerdictLegacy,
+		VerdictSinCifrar,
+		VerdictIndeterminado:
+		return true
+	default:
+		return false
+	}
+}
+
+// Label returns a user-facing Spanish label that preserves honest framing for estimated verdicts.
 func (v Verdict) Label() string {
+	return v.LabelWithEvidence(EvidenceEstimada)
+}
+
+// LabelWithEvidence returns a user-facing Spanish label reflecting whether protection was
+// confirmed via observed negotiation or estimated.
+func (v Verdict) LabelWithEvidence(ev Evidence) string {
 	switch v {
 	case VerdictProtegida:
+		if ev == EvidenceObservada {
+			return "Protegida (confirmada)"
+		}
 		return "Protegida (probable)"
+	case VerdictPosibleDowngrade:
+		return "Posible downgrade"
 	case VerdictActualizaApp:
 		return "Actualiza la app"
 	case VerdictServidorListo:
@@ -59,15 +137,16 @@ const (
 	ClientDesconocido ClientSupport = "desconocido"
 )
 
-// ClientConfidence represents confidence in the client capability estimation.
+// ClientConfidence represents confidence in the client capability estimation or observation.
 type ClientConfidence string
 
 const (
-	ClientConfidenceAlta  ClientConfidence = "alta"
-	ClientConfidenceMedia ClientConfidence = "media"
+	ClientConfidenceObservada ClientConfidence = "observada"
+	ClientConfidenceAlta      ClientConfidence = "alta"
+	ClientConfidenceMedia     ClientConfidence = "media"
 )
 
-// ClientCapability holds the estimated PQC capability of a local application.
+// ClientCapability holds the estimated or observed PQC capability of a local application.
 type ClientCapability struct {
 	Protocol   string           `json:"protocol,omitempty"`
 	Support    ClientSupport    `json:"support"`
@@ -84,9 +163,10 @@ type ClientCapability struct {
 type NameSource string
 
 const (
-	NameSourceDNSCache    NameSource = "dns-cache"
-	NameSourcePTR         NameSource = "ptr"
-	NameSourceCertificado NameSource = "certificado"
+	NameSourceSNIObservado NameSource = "sni-observado"
+	NameSourceDNSCache     NameSource = "dns-cache"
+	NameSourcePTR          NameSource = "ptr"
+	NameSourceCertificado  NameSource = "certificado"
 )
 
 // NameConfidence describes the reliability of a resolved hostname.
@@ -108,12 +188,51 @@ type CertInfo struct {
 	NotAfter           time.Time `json:"not_after,omitempty"`
 	Valid              bool      `json:"valid"`
 	VerifyError        string    `json:"verify_error,omitempty"`
+	SHA256             string    `json:"sha256,omitempty"`
+}
+
+// Observation stores handshake metadata extracted by passive capture.
+// It never contains encrypted application payloads or raw packet bytes.
+type Observation struct {
+	Transport        string    `json:"transport,omitempty"`
+	Protocol         string    `json:"protocol,omitempty"`
+	TLSVersion       uint16    `json:"tls_version,omitempty"`
+	TLSVersionName   string    `json:"tls_version_name,omitempty"`
+	OfferedGroups    []string  `json:"offered_groups,omitempty"`
+	KeyShareGroups   []string  `json:"key_share_groups,omitempty"`
+	ClientOfferedPQC bool      `json:"client_offered_pqc"`
+	SelectedGroupID  uint16    `json:"selected_group_id,omitempty"`
+	SelectedGroup    string    `json:"selected_group,omitempty"`
+	SSHClientKEX     []string  `json:"ssh_client_kex,omitempty"`
+	SSHServerKEX     []string  `json:"ssh_server_kex,omitempty"`
+	SelectedKEX      string    `json:"selected_kex,omitempty"`
+	SSHBanner        string    `json:"ssh_banner,omitempty"`
+	SNI              string    `json:"sni,omitempty"`
+	ECH              bool      `json:"ech,omitempty"`
+	Partial          bool      `json:"partial,omitempty"`
+	ObservedAt       time.Time `json:"observed_at,omitempty"`
+}
+
+// HasNegotiatedResult reports whether this observation carries a negotiated group/KEX
+// (or an observed TLS <= 1.2 ServerHello) sufficient for observed evidence.
+func (o *Observation) HasNegotiatedResult() bool {
+	if o == nil || o.Partial {
+		return false
+	}
+	if o.SelectedGroupID != 0 || o.SelectedGroup != "" || o.SelectedKEX != "" {
+		return true
+	}
+	if o.TLSVersion > 0 && o.TLSVersion <= TLSVersion12 {
+		return true
+	}
+	return false
 }
 
 // ProbeResult captures the outcome of probing or classifying a destination.
 type ProbeResult struct {
 	Host        string      `json:"host"`
 	Port        uint16      `json:"port"`
+	Transport   string      `json:"transport,omitempty"`
 	Protocol    string      `json:"protocol"`
 	SNI         string      `json:"sni,omitempty"`
 	ServerState ServerState `json:"server_state"`
@@ -139,26 +258,32 @@ type ProbeResult struct {
 	Pending     bool      `json:"pending,omitempty"`
 }
 
-// Connection represents a deduplicated (app, host, port) session observation.
+// Connection represents a deduplicated (app, host, port, transport) session observation.
 type Connection struct {
-	PID            int32            `json:"pid"`
-	AppName        string           `json:"app_name"`
-	Executable     string           `json:"executable,omitempty"`
-	NoAccess       bool             `json:"no_access,omitempty"`
-	RemoteIP       string           `json:"remote_ip"`
-	RemotePort     uint16           `json:"remote_port"`
-	Hostname       string           `json:"hostname,omitempty"`
-	NameSource     NameSource       `json:"name_source,omitempty"`
-	NameConfidence NameConfidence   `json:"name_confidence,omitempty"`
-	Active         bool             `json:"active"`
-	FirstSeen      time.Time        `json:"first_seen"`
-	LastSeen       time.Time        `json:"last_seen"`
-	Probe          *ProbeResult     `json:"probe,omitempty"`
-	Client         ClientCapability `json:"client"`
-	Verdict        Verdict          `json:"verdict"`
-	VerdictLabel   string           `json:"verdict_label,omitempty"`
-	VerdictReason  string           `json:"verdict_reason,omitempty"`
-	Action         string           `json:"action,omitempty"`
+	PID                int32            `json:"pid"`
+	AppName            string           `json:"app_name"`
+	Executable         string           `json:"executable,omitempty"`
+	NoAccess           bool             `json:"no_access,omitempty"`
+	Transport          string           `json:"transport,omitempty"`
+	LocalPort          uint16           `json:"local_port,omitempty"`
+	RemoteIP           string           `json:"remote_ip"`
+	RemotePort         uint16           `json:"remote_port"`
+	Hostname           string           `json:"hostname,omitempty"`
+	NameSource         NameSource       `json:"name_source,omitempty"`
+	NameConfidence     NameConfidence   `json:"name_confidence,omitempty"`
+	ECHFront           bool             `json:"ech_front,omitempty"`
+	Active             bool             `json:"active"`
+	FirstSeen          time.Time        `json:"first_seen"`
+	LastSeen           time.Time        `json:"last_seen"`
+	Probe              *ProbeResult     `json:"probe,omitempty"`
+	Observation        *Observation     `json:"observation,omitempty"`
+	ObservedHandshakes int              `json:"observed_handshakes,omitempty"`
+	Client             ClientCapability `json:"client"`
+	Evidence           Evidence         `json:"evidence,omitempty"`
+	Verdict            Verdict          `json:"verdict"`
+	VerdictLabel       string           `json:"verdict_label,omitempty"`
+	VerdictReason      string           `json:"verdict_reason,omitempty"`
+	Action             string           `json:"action,omitempty"`
 }
 
 // AppSummary aggregates verdicts and counts for a single application.
@@ -174,20 +299,23 @@ type AppSummary struct {
 
 // Summary contains top-level dashboard and report metrics.
 type Summary struct {
-	AppsSeen                 int     `json:"apps_seen"`
-	TotalConnections         int     `json:"total_connections"`
-	ProtectedConnections     int     `json:"protected_connections"`
-	ProtectedPercent         float64 `json:"protected_percent"`
-	AppsToUpdate             int     `json:"apps_to_update"`
-	DestinationsWithoutPQC   int     `json:"destinations_without_pqc"`
-	IndeterminateConnections int     `json:"indeterminate_connections"`
-	CoveragePercent          float64 `json:"coverage_percent"`
+	AppsSeen                      int     `json:"apps_seen"`
+	TotalConnections              int     `json:"total_connections"`
+	ProtectedConnections          int     `json:"protected_connections"`
+	ConfirmedProtectedConnections int     `json:"confirmed_protected_connections"`
+	ProtectedPercent              float64 `json:"protected_percent"`
+	AppsToUpdate                  int     `json:"apps_to_update"`
+	DestinationsWithoutPQC        int     `json:"destinations_without_pqc"`
+	PossibleDowngradeConnections  int     `json:"possible_downgrade_connections"`
+	IndeterminateConnections      int     `json:"indeterminate_connections"`
+	CoveragePercent               float64 `json:"coverage_percent"`
 }
 
 // Snapshot is the full JSON payload emitted by --json, /api/snapshot, and JSON export.
 type Snapshot struct {
-	GeneratedAt time.Time    `json:"generated_at"`
-	Summary     Summary      `json:"summary"`
-	Apps        []AppSummary `json:"apps"`
-	Connections []Connection `json:"connections"`
+	GeneratedAt time.Time     `json:"generated_at"`
+	Capture     CaptureStatus `json:"capture"`
+	Summary     Summary       `json:"summary"`
+	Apps        []AppSummary  `json:"apps"`
+	Connections []Connection  `json:"connections"`
 }

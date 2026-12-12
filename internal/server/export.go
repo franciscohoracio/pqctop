@@ -22,8 +22,9 @@ func ExportJSON(snap model.Snapshot) ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
-// ExportCSV renders one row per connection with the exact columns required by monitor-ui spec:
-// app, pid, destino, protocolo, kex_o_grupo, certificado, estado_servidor, capacidad_cliente, veredicto.
+// ExportCSV renders one row per connection with the columns required by monitor-ui spec,
+// appending transporte and evidencia at the end to preserve positional compatibility:
+// app, pid, destino, protocolo, kex_o_grupo, certificado, estado_servidor, capacidad_cliente, veredicto, transporte, evidencia.
 func ExportCSV(snap model.Snapshot) ([]byte, error) {
 	var buf bytes.Buffer
 	cw := csv.NewWriter(&buf)
@@ -38,6 +39,8 @@ func ExportCSV(snap model.Snapshot) ([]byte, error) {
 		"estado_servidor",
 		"capacidad_cliente",
 		"veredicto",
+		"transporte",
+		"evidencia",
 	}
 	if err := cw.Write(header); err != nil {
 		return nil, err
@@ -80,10 +83,29 @@ func ExportCSV(snap model.Snapshot) ([]byte, error) {
 				cert = c.Probe.SSHBanner
 			}
 		}
+		if c.Observation != nil {
+			if proto == "" && c.Observation.Protocol != "" {
+				proto = c.Observation.Protocol
+			}
+			if c.Observation.SelectedGroup != "" {
+				kex = c.Observation.SelectedGroup
+			} else if c.Observation.SelectedKEX != "" {
+				kex = c.Observation.SelectedKEX
+			}
+		}
 
 		clientCap := string(c.Client.Support)
 		if c.Client.Version != "" {
 			clientCap = fmt.Sprintf("%s (%s)", c.Client.Support, c.Client.Version)
+		}
+
+		transport := c.Transport
+		if transport == "" {
+			transport = model.TransportTCP
+		}
+		evidence := c.Evidence
+		if evidence == "" {
+			evidence = model.EvidenceEstimada
 		}
 
 		row := []string{
@@ -96,6 +118,8 @@ func ExportCSV(snap model.Snapshot) ([]byte, error) {
 			serverState,
 			clientCap,
 			string(c.Verdict),
+			transport,
+			string(evidence),
 		}
 		if err := cw.Write(row); err != nil {
 			return nil, err
@@ -119,10 +143,11 @@ func ExportMarkdown(snap model.Snapshot) []byte {
 
 	fmt.Fprintf(&b, "## Resumen\n\n")
 	fmt.Fprintf(&b, "- **Apps vistas:** %d\n", snap.Summary.AppsSeen)
-	fmt.Fprintf(&b, "- **Conexiones protegidas (probable):** %.1f%% (%d/%d)\n",
-		snap.Summary.ProtectedPercent, snap.Summary.ProtectedConnections, snap.Summary.TotalConnections)
+	fmt.Fprintf(&b, "- **Conexiones protegidas:** %.1f%% (%d/%d; %d confirmadas)\n",
+		snap.Summary.ProtectedPercent, snap.Summary.ProtectedConnections, snap.Summary.TotalConnections, snap.Summary.ConfirmedProtectedConnections)
 	fmt.Fprintf(&b, "- **Apps por actualizar:** %d\n", snap.Summary.AppsToUpdate)
 	fmt.Fprintf(&b, "- **Destinos sin PQC:** %d\n", snap.Summary.DestinationsWithoutPQC)
+	fmt.Fprintf(&b, "- **Posibles downgrades:** %d\n", snap.Summary.PossibleDowngradeConnections)
 	fmt.Fprintf(&b, "- **Cobertura:** %.1f%%\n\n", snap.Summary.CoveragePercent)
 
 	fmt.Fprintf(&b, "## Aplicaciones por riesgo\n\n")
@@ -156,10 +181,10 @@ func ExportMarkdown(snap model.Snapshot) []byte {
 	}
 
 	fmt.Fprintf(&b, "## Limitaciones\n\n")
-	fmt.Fprintf(&b, "- **Capacidad medida vs. negociación observada:** pqc-monitor mide la capacidad del servidor mediante un sondeo independiente y estima la capacidad del cliente; no captura paquetes ni observa la negociación real. El veredicto `protegida` indica siempre protección **probable**, no confirmada.\n")
-	fmt.Fprintf(&b, "- **Sin soporte de QUIC / HTTP/3 (UDP):** solo se inspeccionan conexiones TCP.\n")
-	fmt.Fprintf(&b, "- **Sin privilegios de administrador:** los procesos protegidos o de otros usuarios aparecen como `sin acceso`.\n")
-	fmt.Fprintf(&b, "- **Nombres de host aproximados:** en macOS y Linux los nombres obtenidos por PTR o certificado son aproximados (`≈`).\n")
+	fmt.Fprintf(&b, "- **Capacidad estimada vs. negociación observada:** por defecto pqc-monitor mide la capacidad del servidor mediante sondeo y estima la del cliente (`protegida` es **probable**). La negociación real solo se confirma (`observada`) cuando se activa la captura pasiva opcional (`--capture` o interruptor en la GUI), limitada en memoria a metadatos de handshake.\n")
+	fmt.Fprintf(&b, "- **QUIC / HTTP/3 (UDP):** en macOS y Linux se descubren sockets UDP conectados hacia los puertos QUIC configurados; en Windows requieren la captura pasiva activa.\n")
+	fmt.Fprintf(&b, "- **Sin elevación de privilegios:** la herramienta nunca pide privilegios de administrador; los procesos protegidos o de otros usuarios aparecen como `sin acceso`.\n")
+	fmt.Fprintf(&b, "- **Nombres de host aproximados:** en macOS y Linux los nombres obtenidos por PTR o certificado son aproximados (`≈`); el SNI observado por captura tiene confianza alta.\n")
 	fmt.Fprintf(&b, "- **Sondeos SSH:** cierran antes de autenticar, pero dejan entradas `[preauth]` en el log del servidor remoto.\n")
 
 	return []byte(b.String())

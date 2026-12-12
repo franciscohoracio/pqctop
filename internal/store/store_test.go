@@ -399,3 +399,163 @@ func TestStoreSnapshotDeepCopySortingAndCloseLifecycle(t *testing.T) {
 	}
 	closedUnsub()
 }
+
+func TestStoreObservedClientCapabilityOverridesDetector(t *testing.T) {
+	st := New()
+	defer st.Close()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	// Scenario 1: Unknown app offering ML-KEM -> soporta with confianza observada.
+	st.RecordObservation(model.Connection{
+		PID:        10,
+		AppName:    "custom-client",
+		Executable: "/opt/custom-client",
+		Transport:  model.TransportTCP,
+		RemoteIP:   "1.1.1.1",
+		RemotePort: 443,
+	}, model.Observation{
+		Transport:        model.TransportTCP,
+		Protocol:         "tls",
+		TLSVersion:       model.TLSVersion13,
+		ClientOfferedPQC: true,
+		SelectedGroupID:  model.CurveX25519MLKEM768,
+		SelectedGroup:    "X25519MLKEM768",
+		ObservedAt:       now,
+	})
+
+	snap := st.Snapshot()
+	if len(snap.Connections) != 1 {
+		t.Fatalf("got %d conns, want 1", len(snap.Connections))
+	}
+	c := snap.Connections[0]
+	if c.Client.Support != model.ClientSoporta || c.Client.Confidence != model.ClientConfidenceObservada || c.Client.Source != "observado (1 handshake)" {
+		t.Errorf("unknown app observed client = %+v, want soporta/observada/1 handshake", c.Client)
+	}
+	if c.Verdict != model.VerdictProtegida || c.Evidence != model.EvidenceObservada || c.VerdictLabel != "Protegida (confirmada)" {
+		t.Errorf("verdict = (%q, %q, %q), want protegida/observada/confirmada", c.Verdict, c.Evidence, c.VerdictLabel)
+	}
+
+	// Scenario 2: KB says soporta, but observed ClientHello offers only classical groups -> no soporta (observada).
+	st.UpsertConnections([]model.Connection{
+		{PID: 20, AppName: "chrome", Executable: "/bin/chrome", Transport: model.TransportTCP, RemoteIP: "2.2.2.2", RemotePort: 443, Active: true, FirstSeen: now, LastSeen: now},
+	})
+	st.SetClientCapability("/bin/chrome", "chrome", "tls", model.ClientCapability{
+		Protocol:   "tls",
+		Support:    model.ClientSoporta,
+		Confidence: model.ClientConfidenceAlta,
+		AppName:    "Google Chrome",
+		Version:    "131.0",
+		MinVersion: "131",
+		Source:     "apps.json",
+	})
+	st.RecordObservation(model.Connection{
+		PID:        20,
+		AppName:    "chrome",
+		Executable: "/bin/chrome",
+		Transport:  model.TransportTCP,
+		RemoteIP:   "2.2.2.2",
+		RemotePort: 443,
+	}, model.Observation{
+		Transport:        model.TransportTCP,
+		Protocol:         "tls",
+		TLSVersion:       model.TLSVersion13,
+		ClientOfferedPQC: false,
+		SelectedGroupID:  0x001d,
+		SelectedGroup:    "X25519",
+		ObservedAt:       now,
+	})
+	// Later Detector re-run must NOT overwrite observed capability!
+	st.SetClientCapability("/bin/chrome", "chrome", "tls", model.ClientCapability{
+		Protocol:   "tls",
+		Support:    model.ClientSoporta,
+		Confidence: model.ClientConfidenceAlta,
+		AppName:    "Google Chrome",
+		Version:    "131.0",
+		Source:     "apps.json",
+	})
+
+	chromeConn, ok := st.GetConnection(ConnKey{App: "/bin/chrome", RemoteIP: "2.2.2.2", RemotePort: 443, Transport: model.TransportTCP})
+	if !ok {
+		t.Fatalf("missing chrome conn")
+	}
+	if chromeConn.Client.Support != model.ClientNoSoporta || chromeConn.Client.Confidence != model.ClientConfidenceObservada {
+		t.Errorf("observed classical must override KB: got %+v", chromeConn.Client)
+	}
+
+	// Scenario 3: Mixed offers (one classical + one PQC on another destination) -> app capability becomes soporta (2 handshakes),
+	// while each connection keeps its own observation!
+	st.RecordObservation(model.Connection{
+		PID:        20,
+		AppName:    "chrome",
+		Executable: "/bin/chrome",
+		Transport:  model.TransportQUIC,
+		RemoteIP:   "3.3.3.3",
+		RemotePort: 443,
+	}, model.Observation{
+		Transport:        model.TransportQUIC,
+		Protocol:         "tls",
+		TLSVersion:       model.TLSVersion13,
+		ClientOfferedPQC: true,
+		SelectedGroupID:  model.CurveX25519MLKEM768,
+		SelectedGroup:    "X25519MLKEM768",
+		ObservedAt:       now,
+	})
+	c1, _ := st.GetConnection(ConnKey{App: "/bin/chrome", RemoteIP: "2.2.2.2", RemotePort: 443, Transport: model.TransportTCP})
+	c2, _ := st.GetConnection(ConnKey{App: "/bin/chrome", RemoteIP: "3.3.3.3", RemotePort: 443, Transport: model.TransportQUIC})
+	if c1.Client.Support != model.ClientSoporta || c1.Client.Source != "observado (2 handshakes)" {
+		t.Errorf("mixed offers c1 client = %+v, want soporta / 2 handshakes", c1.Client)
+	}
+	if c1.Observation.ClientOfferedPQC {
+		t.Errorf("c1 must keep its own classical observation")
+	}
+	if !c2.Observation.ClientOfferedPQC || c2.Observation.SelectedGroup != "X25519MLKEM768" {
+		t.Errorf("c2 must keep its own PQC observation: %+v", c2.Observation)
+	}
+}
+
+func TestStoreObservedSNIBehindCDNAndECH(t *testing.T) {
+	st := New()
+	defer st.Close()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	// Two apps connect to the same CDN IP 104.16.0.1:443 with a PTR name.
+	st.UpsertConnections([]model.Connection{
+		{PID: 1, AppName: "appA", Executable: "/bin/appA", Transport: model.TransportTCP, RemoteIP: "104.16.0.1", RemotePort: 443, Active: true, FirstSeen: now, LastSeen: now},
+		{PID: 2, AppName: "appB", Executable: "/bin/appB", Transport: model.TransportTCP, RemoteIP: "104.16.0.1", RemotePort: 443, Active: true, FirstSeen: now, LastSeen: now},
+	})
+	st.SetHostname("104.16.0.1", names.ResolvedName{
+		Hostname:   "cdn-edge.ptr.example",
+		Source:     model.NameSourcePTR,
+		Confidence: model.NameConfidenceAproximada,
+	})
+
+	// AppA's handshake has SNI api.example.com -> replaces PTR on appA, does NOT overwrite appB's PTR (CDN separation!).
+	st.RecordObservation(model.Connection{
+		PID: 1, AppName: "appA", Executable: "/bin/appA", Transport: model.TransportTCP, RemoteIP: "104.16.0.1", RemotePort: 443,
+	}, model.Observation{
+		Transport: model.TransportTCP, Protocol: "tls", TLSVersion: model.TLSVersion13,
+		SNI: "api.example.com", SelectedGroupID: model.CurveX25519MLKEM768, SelectedGroup: "X25519MLKEM768", ClientOfferedPQC: true, ObservedAt: now,
+	})
+
+	connA, _ := st.GetConnection(ConnKey{App: "/bin/appA", RemoteIP: "104.16.0.1", RemotePort: 443, Transport: model.TransportTCP})
+	connB, _ := st.GetConnection(ConnKey{App: "/bin/appB", RemoteIP: "104.16.0.1", RemotePort: 443, Transport: model.TransportTCP})
+	if connA.Hostname != "api.example.com" || connA.NameSource != model.NameSourceSNIObservado || connA.NameConfidence != model.NameConfidenceAlta || connA.ECHFront {
+		t.Errorf("connA hostname = (%q, %q, %q, ech=%v), want api.example.com/sni-observado/alta", connA.Hostname, connA.NameSource, connA.NameConfidence, connA.ECHFront)
+	}
+	if connB.Hostname != "cdn-edge.ptr.example" {
+		t.Errorf("connB hostname was unexpectedly overwritten: %q", connB.Hostname)
+	}
+
+	// ECH ClientHello marks ECHFront = true.
+	st.RecordObservation(model.Connection{
+		PID: 2, AppName: "appB", Executable: "/bin/appB", Transport: model.TransportTCP, RemoteIP: "104.16.0.1", RemotePort: 443,
+	}, model.Observation{
+		Transport: model.TransportTCP, Protocol: "tls", TLSVersion: model.TLSVersion13,
+		SNI: "cloudflare-ech.com", ECH: true, SelectedGroupID: model.CurveX25519MLKEM768, SelectedGroup: "X25519MLKEM768", ClientOfferedPQC: true, ObservedAt: now,
+	})
+	connB, _ = st.GetConnection(ConnKey{App: "/bin/appB", RemoteIP: "104.16.0.1", RemotePort: 443, Transport: model.TransportTCP})
+	if !connB.ECHFront || connB.Hostname != "cloudflare-ech.com" {
+		t.Errorf("connB ECH = (%q, ech=%v), want cloudflare-ech.com / ech=true", connB.Hostname, connB.ECHFront)
+	}
+}
+

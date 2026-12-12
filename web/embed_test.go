@@ -29,15 +29,22 @@ func TestStaticAssetsEmbeddedAndCSPCompliant(t *testing.T) {
 		}
 	}
 
-	// Verify integrated Help covers every required topic (task 7.6).
+	// Verify integrated Help covers every required topic (monitor-ui spec).
 	for _, required := range []string{
 		"harvest now, decrypt later",
 		"PQC híbrida",
-		"no captura paquetes ni observa la negociación real",
+		"estimaciones",
+		"captura pasiva opcional",
 		"QUIC",
+		"Windows",
+		"access_bpf",
+		"setcap cap_net_raw+ep",
+		"Npcap",
 		"sin acceso",
 		"[preauth]",
+		"Posible downgrade",
 		"Protegida (probable)",
+		"Protegida (confirmada)",
 		"Actualiza la app",
 		"Servidor listo",
 		"Sin PQC (proveedor)",

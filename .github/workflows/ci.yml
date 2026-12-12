@@ -46,3 +46,46 @@ jobs:
       - name: Build native desktop app (Linux)
         if: runner.os == 'Linux'
         run: go build -tags desktop,production,webkit2_41 -trimpath -ldflags "-s -w" -o dist/pqc-monitor ./cmd/pqc-monitor
+
+  fuzz-handshakes:
+    name: Fuzz Handshake Parsers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Fuzz TLS, SSH, and QUIC parsers (60s each)
+        run: |
+          go test -fuzz=FuzzParseClientHello -fuzztime=60s ./internal/handshake
+          go test -fuzz=FuzzParseServerHello -fuzztime=60s ./internal/handshake
+          go test -fuzz=FuzzParseKEXINIT -fuzztime=60s ./internal/handshake
+          go test -fuzz=FuzzDecryptQUICInitial -fuzztime=60s ./internal/handshake
+          go test -fuzz=FuzzParseQUICInitialFrames -fuzztime=60s ./internal/handshake
+
+  validate-cbom:
+    name: Validate CycloneDX 1.6 CBOM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Verify CBOM golden test
+        run: go test -run TestExportCBOMGoldenAndDeterminism ./internal/server
+
+      - name: Download cyclonedx-cli and validate CBOM against CycloneDX 1.6 schema
+        run: |
+          curl -fsSL -o cyclonedx-cli https://github.com/CycloneDX/cyclonedx-cli/releases/latest/download/cyclonedx-linux-x64
+          chmod +x cyclonedx-cli
+          ./cyclonedx-cli validate --input-file internal/server/testdata/export.cdx.json.golden --input-format json --input-version v1_6
+
+

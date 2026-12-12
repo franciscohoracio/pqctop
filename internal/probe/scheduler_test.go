@@ -337,3 +337,73 @@ func TestSchedulerSSHManualAndCanceledSemaphore(t *testing.T) {
 		t.Errorf("ProbeManual(port=0) got port %d, want 443", resDefaultPort.Port)
 	}
 }
+
+func TestSchedulerQUICSelectionSeparateCacheAndManual(t *testing.T) {
+	var tlsCalls, quicCalls atomic.Int32
+
+	sched := NewScheduler(SchedulerConfig{
+		QUICPorts: []uint16{443, 8443},
+		TLSProbe: func(_ context.Context, host string, port uint16, sni string) model.ProbeResult {
+			tlsCalls.Add(1)
+			return model.ProbeResult{
+				Host:        host,
+				Port:        port,
+				Transport:   model.TransportTCP,
+				Protocol:    "tls",
+				SNI:         sni,
+				ServerState: model.ServerStateClasico,
+				CurveName:   "X25519",
+			}
+		},
+		QUICProbe: func(_ context.Context, host string, port uint16, sni string) model.ProbeResult {
+			quicCalls.Add(1)
+			return model.ProbeResult{
+				Host:        host,
+				Port:        port,
+				Transport:   model.TransportQUIC,
+				Protocol:    "tls",
+				SNI:         sni,
+				ServerState: model.ServerStatePQC,
+				CurveName:   "X25519MLKEM768",
+			}
+		},
+	})
+
+	// Same host:port over TCP and QUIC must invoke separate probes and cache independently.
+	rTCP := sched.ProbeWithTransport(context.Background(), "1.1.1.1", 443, "example.com", model.TransportTCP)
+	rQUIC := sched.ProbeWithTransport(context.Background(), "1.1.1.1", 443, "example.com", model.TransportQUIC)
+	if rTCP.ServerState != model.ServerStateClasico || rTCP.Transport != model.TransportTCP {
+		t.Errorf("TCP probe = %+v, want clasico/tcp", rTCP)
+	}
+	if rQUIC.ServerState != model.ServerStatePQC || rQUIC.Transport != model.TransportQUIC {
+		t.Errorf("QUIC probe = %+v, want pqc/quic", rQUIC)
+	}
+	if tlsCalls.Load() != 1 || quicCalls.Load() != 1 {
+		t.Fatalf("calls = (tls=%d, quic=%d), want (1, 1)", tlsCalls.Load(), quicCalls.Load())
+	}
+
+	// Second QUIC call hits QUIC cache.
+	_ = sched.ProbeWithTransport(context.Background(), "1.1.1.1", 443, "example.com", model.TransportQUIC)
+	if quicCalls.Load() != 1 {
+		t.Fatalf("expected QUIC cache hit, got %d calls", quicCalls.Load())
+	}
+
+	// Unlisted QUIC port -> no-auditado.
+	rUnlisted := sched.ProbeWithTransport(context.Background(), "1.1.1.1", 9000, "example.com", model.TransportQUIC)
+	if rUnlisted.ServerState != model.ServerStateNoAuditado {
+		t.Errorf("unlisted QUIC port state = %q, want no-auditado", rUnlisted.ServerState)
+	}
+
+	// ProbeManualWithTransport(quic) ignores cache and calls QUICProbe.
+	rManual := sched.ProbeManualWithTransport(context.Background(), "example.com", 0, model.TransportQUIC)
+	if rManual.Port != 443 || rManual.Transport != model.TransportQUIC || quicCalls.Load() != 2 {
+		t.Errorf("ProbeManualWithTransport(quic) = %+v quicCalls=%d", rManual, quicCalls.Load())
+	}
+
+	// ProbeFresh with a different SNI bypasses cache.
+	_ = sched.ProbeFresh(context.Background(), "1.1.1.1", 443, "other.example.com", model.TransportQUIC)
+	if quicCalls.Load() != 3 {
+		t.Errorf("ProbeFresh with different SNI expected 3 quicCalls, got %d", quicCalls.Load())
+	}
+}
+

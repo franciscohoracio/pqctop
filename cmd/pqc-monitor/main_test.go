@@ -24,8 +24,13 @@ import (
 	"testing"
 	"time"
 
+	"pqc-monitor/internal/capture"
 	"pqc-monitor/internal/clientcap"
 	"pqc-monitor/internal/model"
+	"pqc-monitor/internal/names"
+	"pqc-monitor/internal/probe"
+	"pqc-monitor/internal/sockets"
+	"pqc-monitor/internal/store"
 )
 
 func TestParseFlagsValidation(t *testing.T) {
@@ -549,3 +554,222 @@ func TestBinaryIntegrationVersionJSONAndBusyPort(t *testing.T) {
 		t.Errorf("expected clear 'ocupado' error message, got %q", string(busyOut))
 	}
 }
+
+func TestParseFlagsCaptureQUICCBOMFailOnDuration(t *testing.T) {
+	var stderr bytes.Buffer
+
+	// Valid new flags.
+	cfg, err := parseFlags([]string{
+		"--cbom",
+		"--capture",
+		"--quic-ports", "443,8443",
+		"--fail-on", "sin-cifrar,legacy,posible-downgrade",
+		"--duration", "5s",
+	}, &stderr)
+	if err != nil {
+		t.Fatalf("parseFlags valid failed: %v", err)
+	}
+	if !cfg.CBOMMode || !cfg.Capture || len(cfg.QUICPorts) != 2 || cfg.QUICPorts[1] != 8443 || len(cfg.FailOn) != 3 || cfg.Duration != 5*time.Second {
+		t.Errorf("unexpected parsed config: %+v", cfg)
+	}
+
+	// Mutually exclusive --json and --cbom -> error and exit code != 0 and != 3.
+	var out, errBuf bytes.Buffer
+	code := run([]string{"--json", "--cbom"}, &out, &errBuf)
+	if code == 0 || code == exitCodeFailOn || !strings.Contains(errBuf.String(), "excluyentes") {
+		t.Errorf("--json --cbom: code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// Invalid --fail-on verdict -> exit code != 0 and != 3, identifies invalid token.
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"--json", "--fail-on", "inseguro"}, &out, &errBuf)
+	if code == 0 || code == exitCodeFailOn || !strings.Contains(errBuf.String(), "inseguro") {
+		t.Errorf("--fail-on inseguro: code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// Invalid --quic-ports -> exit code != 0 and != 3, identifies invalid port 70000.
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"--json", "--quic-ports", "443,70000"}, &out, &errBuf)
+	if code == 0 || code == exitCodeFailOn || !strings.Contains(errBuf.String(), "70000") {
+		t.Errorf("--quic-ports 443,70000: code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// Negative --duration -> exit code != 0 and != 3.
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"--json", "--duration", "-2s"}, &out, &errBuf)
+	if code == 0 || code == exitCodeFailOn {
+		t.Errorf("--duration -2s: code=%d stderr=%q", code, errBuf.String())
+	}
+}
+
+func TestRunSnapshotFailOnCBOMDurationAndCaptureUnavailable(t *testing.T) {
+	origFactory := newSnapshotCoordinatorFn
+	defer func() { newSnapshotCoordinatorFn = origFactory }()
+
+	makeFakeFactory := func(raws []sockets.RawConnection) func(cliConfig) (*coordinator, *store.Store) {
+		return func(cfg cliConfig) (*coordinator, *store.Store) {
+			st := store.New()
+			poller := sockets.NewPoller(
+				sockets.WithInterval(cfg.Interval),
+				sockets.WithQUICPorts(cfg.QUICPorts),
+				sockets.WithConnLister(func(_ context.Context) ([]sockets.RawConnection, error) {
+					return raws, nil
+				}),
+				sockets.WithProcInspector(func(_ context.Context, _ int32) sockets.ProcessInfo {
+					return sockets.ProcessInfo{Name: "chrome", Executable: "/bin/chrome"}
+				}),
+			)
+			resolver := names.NewResolver(
+				names.WithDNSCacheReader(func() map[string]string { return map[string]string{"1.1.1.1": "cloudflare.com"} }),
+				names.WithLookupBackend(fakeLookupBackend{}),
+			)
+			sched := probe.NewScheduler(probe.SchedulerConfig{
+				QUICPorts: cfg.QUICPorts,
+				TLSProbe: func(_ context.Context, host string, port uint16, sni string) model.ProbeResult {
+					return model.ProbeResult{
+						Host: host, Port: port, Transport: model.TransportTCP, Protocol: "tls", SNI: sni,
+						TLSVersion: model.TLSVersion13, TLSVersionName: "TLS 1.3",
+						CurveID: model.CurveX25519MLKEM768, CurveName: "X25519MLKEM768", ServerState: model.ServerStatePQC,
+					}
+				},
+			})
+			detector := clientcap.NewDetector(
+				clientcap.WithGOOS("darwin"),
+				clientcap.WithOSVersionDetector(func(string) (string, string, bool) { return "", "", false }),
+				clientcap.WithGoDetector(func(string) (model.ClientCapability, bool) { return model.ClientCapability{}, false }),
+			)
+			capMgr := capture.NewManager(capture.ManagerConfig{
+				SourceFactory: func(_ capture.ManagerConfig) ([]capture.Source, error) {
+					return nil, &capture.UnavailableError{Reason: "sin permiso de captura", Instructions: "setcap"}
+				},
+			})
+			return newCoordinator(poller, resolver, sched, detector, st).withCapture(capMgr), st
+		}
+	}
+
+	// 1. Plaintext connection + --fail-on sin-cifrar,legacy -> prints complete JSON and exits with code 3.
+	newSnapshotCoordinatorFn = makeFakeFactory([]sockets.RawConnection{
+		{PID: 10, Transport: model.TransportTCP, RemoteIP: "198.51.100.1", RemotePort: 80, Status: "ESTABLISHED"},
+	})
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--json", "--fail-on", "sin-cifrar,legacy"}, &stdout, &stderr)
+	if code != exitCodeFailOn {
+		t.Fatalf("--json --fail-on hit exit code = %d, want 3 (stderr=%s)", code, stderr.String())
+	}
+	var snap model.Snapshot
+	if err := json.Unmarshal(stdout.Bytes(), &snap); err != nil {
+		t.Fatalf("expected full valid JSON on exit 3, err=%v", err)
+	}
+	if len(snap.Connections) != 1 || snap.Connections[0].Verdict != model.VerdictSinCifrar {
+		t.Errorf("unexpected snapshot on exit 3: %+v", snap.Connections)
+	}
+
+	// 2. No forbidden verdict -> exit code 0; --capture without permission warns on stderr and sets no-disponible in JSON.
+	newSnapshotCoordinatorFn = makeFakeFactory([]sockets.RawConnection{
+		{PID: 10, Transport: model.TransportTCP, RemoteIP: "1.1.1.1", RemotePort: 443, Status: "ESTABLISHED"},
+	})
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"--json", "--capture", "--duration", "40ms", "--interval", "20ms", "--fail-on", "sin-cifrar"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("--json --capture --fail-on miss exit code = %d, want 0 (stderr=%s)", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "sin permiso de captura") {
+		t.Errorf("expected capture unavailable warning on stderr, got %q", stderr.String())
+	}
+	snap = model.Snapshot{}
+	if err := json.Unmarshal(stdout.Bytes(), &snap); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if snap.Capture.State != model.CaptureStateNoDisponible {
+		t.Errorf("snap.Capture.State = %q, want no-disponible", snap.Capture.State)
+	}
+
+	// 3. --cbom prints valid CycloneDX 1.6 JSON to stdout and exits 0.
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"--cbom"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("--cbom exit code = %d, want 0 (stderr=%s)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"bomFormat": "CycloneDX"`) || !strings.Contains(stdout.String(), `"specVersion": "1.6"`) {
+		t.Errorf("--cbom output not CycloneDX 1.6:\n%s", stdout.String())
+	}
+}
+
+func TestRunProbeCmdMultiHostQUICAndFailOnCI(t *testing.T) {
+	origSched := newProbeSchedulerFn
+	defer func() { newProbeSchedulerFn = origSched }()
+
+	newProbeSchedulerFn = func(_ probe.SchedulerConfig) *probe.Scheduler {
+		return probe.NewScheduler(probe.SchedulerConfig{
+			TLSProbe: func(_ context.Context, host string, port uint16, sni string) model.ProbeResult {
+				return model.ProbeResult{
+					Host: host, Port: port, Transport: model.TransportTCP, Protocol: "tls", SNI: sni,
+					TLSVersion: model.TLSVersion13, TLSVersionName: "TLS 1.3",
+					CurveID: model.CurveX25519MLKEM768, CurveName: "X25519MLKEM768", ServerState: model.ServerStatePQC,
+				}
+			},
+			SSHProbe: func(_ context.Context, host string, port uint16) model.ProbeResult {
+				return model.ProbeResult{
+					Host: host, Port: port, Transport: model.TransportTCP, Protocol: "ssh",
+					SSHBanner: "SSH-2.0-OpenSSH_8.9", SSHKEXAlgorithms: []string{"curve25519-sha256"},
+					ServerState: model.ServerStateClasico,
+				}
+			},
+			QUICProbe: func(_ context.Context, host string, port uint16, sni string) model.ProbeResult {
+				return model.ProbeResult{
+					Host: host, Port: port, Transport: model.TransportQUIC, Protocol: "tls", SNI: sni,
+					TLSVersion: model.TLSVersion13, TLSVersionName: "TLS 1.3",
+					CurveID: model.CurveX25519MLKEM768, CurveName: "X25519MLKEM768", ServerState: model.ServerStatePQC,
+				}
+			},
+		})
+	}
+
+	// Spec scenario: Control de servidores propios en CI.
+	// api.example.com (pqc -> servidor-listo with unknown client) + git.example.com:22 (clasico -> sin-pqc-proveedor)
+	var stdout, stderr bytes.Buffer
+	code := runProbeCmd([]string{"--fail-on", "sin-pqc-proveedor,legacy", "api.example.com", "git.example.com:22"}, &stdout, &stderr)
+	if code != exitCodeFailOn {
+		t.Fatalf("probe --fail-on exit code = %d, want 3 (out=%q err=%q)", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "api.example.com:443") || !strings.Contains(stdout.String(), "git.example.com:22") {
+		t.Errorf("expected both hosts in output, got:\n%s", stdout.String())
+	}
+
+	// Multi-host --json returns JSON array.
+	stdout.Reset()
+	stderr.Reset()
+	code = runProbeCmd([]string{"--json", "--fail-on", "sin-pqc-proveedor", "api.example.com", "git.example.com:22"}, &stdout, &stderr)
+	if code != exitCodeFailOn {
+		t.Fatalf("probe --json --fail-on exit code = %d, want 3", code)
+	}
+	var arr []model.ProbeResult
+	if err := json.Unmarshal(stdout.Bytes(), &arr); err != nil || len(arr) != 2 {
+		t.Fatalf("expected 2-element JSON array, err=%v out=%s", err, stdout.String())
+	}
+
+	// --quic probes via QUIC.
+	stdout.Reset()
+	stderr.Reset()
+	code = runProbeCmd([]string{"--quic", "cloudflare.com"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("probe --quic exit code = %d, want 0", code)
+	}
+	if !strings.Contains(stdout.String(), "QUIC") || !strings.Contains(stdout.String(), "X25519MLKEM768") {
+		t.Errorf("expected QUIC and X25519MLKEM768 in output, got:\n%s", stdout.String())
+	}
+
+	// Unknown --fail-on verdict exits with code 2 (not 0 or 3).
+	stdout.Reset()
+	stderr.Reset()
+	code = runProbeCmd([]string{"--fail-on", "desconocido-invalido", "cloudflare.com"}, &stdout, &stderr)
+	if code != 2 {
+		t.Errorf("invalid --fail-on in probe exit code = %d, want 2", code)
+	}
+}
+

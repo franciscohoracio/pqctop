@@ -146,3 +146,29 @@ func TestAggregateAppsTieBreakersAndClientUpgrade(t *testing.T) {
 		t.Errorf("unexpected tie-breaker ordering: %+v", apps[1:])
 	}
 }
+
+func TestComputeSummaryConfirmedProtectedAndDowngrade(t *testing.T) {
+	// Spec scenario: 4 protegida (3 observada, 1 estimada) + 1 posible-downgrade.
+	conns := []Connection{
+		{AppName: "Chrome", Executable: "/bin/chrome", Verdict: VerdictProtegida, Evidence: EvidenceObservada},
+		{AppName: "Chrome", Executable: "/bin/chrome", Verdict: VerdictProtegida, Evidence: EvidenceObservada},
+		{AppName: "Chrome", Executable: "/bin/chrome", Verdict: VerdictProtegida, Evidence: EvidenceObservada},
+		{AppName: "Firefox", Executable: "/bin/firefox", Verdict: VerdictProtegida, Evidence: EvidenceEstimada},
+		{AppName: "Curl", Executable: "/bin/curl", Verdict: VerdictPosibleDowngrade, Evidence: EvidenceObservada},
+	}
+	apps := AggregateApps(conns)
+	s := ComputeSummary(apps, conns)
+	if s.ProtectedConnections != 4 {
+		t.Errorf("ProtectedConnections = %d, want 4", s.ProtectedConnections)
+	}
+	if s.ConfirmedProtectedConnections != 3 {
+		t.Errorf("ConfirmedProtectedConnections = %d, want 3", s.ConfirmedProtectedConnections)
+	}
+	if s.PossibleDowngradeConnections != 1 {
+		t.Errorf("PossibleDowngradeConnections = %d, want 1", s.PossibleDowngradeConnections)
+	}
+	if apps[0].WorstVerdict != VerdictPosibleDowngrade {
+		t.Errorf("expected posible-downgrade app first, got %q", apps[0].WorstVerdict)
+	}
+}
+

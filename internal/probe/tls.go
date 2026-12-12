@@ -6,8 +6,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -71,11 +73,12 @@ func ProbeTLS(ctx context.Context, host string, port uint16, sni string, opts ..
 	now := time.Now().UTC()
 
 	res := model.ProbeResult{
-		Host:     host,
-		Port:     port,
-		Protocol: "tls",
-		SNI:      cleanSNI,
-		ProbedAt: now,
+		Host:      host,
+		Port:      port,
+		Transport: model.TransportTCP,
+		Protocol:  "tls",
+		SNI:       cleanSNI,
+		ProbedAt:  now,
 	}
 
 	probeCtx, cancel := withDefaultTimeout(ctx, cfg.timeout)
@@ -167,6 +170,7 @@ func extractCertInfo(chain []*x509.Certificate, verifyName string, rootCAs *x509
 		dnsNames = append([]string(nil), leaf.DNSNames...)
 	}
 
+	sum := sha256.Sum256(leaf.Raw)
 	info := &model.CertInfo{
 		KeyAlgorithm:       keyAlg,
 		KeySize:            keySize,
@@ -175,6 +179,7 @@ func extractCertInfo(chain []*x509.Certificate, verifyName string, rootCAs *x509
 		Subject:            subject,
 		DNSNames:           dnsNames,
 		NotAfter:           leaf.NotAfter.UTC(),
+		SHA256:             hex.EncodeToString(sum[:]),
 	}
 
 	intermediates := x509.NewCertPool()

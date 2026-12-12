@@ -374,3 +374,157 @@ func TestPollerRunSnapshotErrorsAndSorting(t *testing.T) {
 		t.Errorf("defaultProcInspector(invalid) = %+v, want NoAccess", info)
 	}
 }
+
+func TestPollerQUICDiscoveryAndTransportHistoryKey(t *testing.T) {
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+	poller := NewPoller(
+		WithClock(func() time.Time { return t0 }),
+		WithWindowsUDPMode(false),
+		WithQUICPorts([]uint16{443, 8443}),
+		WithConnLister(func(_ context.Context) ([]RawConnection, error) {
+			return []RawConnection{
+				// Chrome TCP + QUIC to same destination -> must produce 2 separate connections.
+				{PID: 101, Transport: model.TransportTCP, LocalIP: "192.168.1.10", LocalPort: 50001, RemoteIP: "1.1.1.1", RemotePort: 443, Status: "ESTABLISHED"},
+				{PID: 101, Transport: model.TransportQUIC, LocalIP: "192.168.1.10", LocalPort: 50002, RemoteIP: "1.1.1.1", RemotePort: 443},
+				// Chrome QUIC IPv6.
+				{PID: 101, Transport: model.TransportQUIC, LocalIP: "2001:db8::1", LocalPort: 50003, RemoteIP: "2607:f8b0::200a", RemotePort: 443},
+				// Unconnected UDP listening socket (no remote) -> ignored.
+				{PID: 101, Transport: model.TransportQUIC, LocalIP: "0.0.0.0", LocalPort: 5353, RemoteIP: "", RemotePort: 0},
+				// QUIC to loopback -> ignored.
+				{PID: 101, Transport: model.TransportQUIC, LocalIP: "127.0.0.1", LocalPort: 50004, RemoteIP: "127.0.0.1", RemotePort: 443},
+				// UDP to non-QUIC port (DNS 53) -> ignored.
+				{PID: 101, Transport: model.TransportQUIC, LocalIP: "192.168.1.10", LocalPort: 50005, RemoteIP: "8.8.8.8", RemotePort: 53},
+			}, nil
+		}),
+		WithProcInspector(func(_ context.Context, _ int32) ProcessInfo {
+			return ProcessInfo{Name: "Google Chrome", Executable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+		}),
+	)
+
+	conns, err := poller.PollOnce(context.Background())
+	if err != nil {
+		t.Fatalf("PollOnce failed: %v", err)
+	}
+	if len(conns) != 3 {
+		t.Fatalf("got %d connections, want 3 (1 tcp + 2 quic): %+v", len(conns), conns)
+	}
+
+	var sawTCP, sawQUICv4, sawQUICv6 bool
+	for _, c := range conns {
+		if c.RemoteIP == "1.1.1.1" && c.Transport == model.TransportTCP && c.LocalPort == 50001 {
+			sawTCP = true
+		}
+		if c.RemoteIP == "1.1.1.1" && c.Transport == model.TransportQUIC && c.LocalPort == 50002 {
+			sawQUICv4 = true
+		}
+		if c.RemoteIP == "2607:f8b0::200a" && c.Transport == model.TransportQUIC && c.LocalPort == 50003 {
+			sawQUICv6 = true
+		}
+	}
+	if !sawTCP || !sawQUICv4 || !sawQUICv6 {
+		t.Errorf("missing expected connections: tcp=%v quicv4=%v quicv6=%v", sawTCP, sawQUICv4, sawQUICv6)
+	}
+}
+
+func TestPollerWindowsUDPIndexOnly(t *testing.T) {
+	poller := NewPoller(
+		WithWindowsUDPMode(true),
+		WithConnLister(func(_ context.Context) ([]RawConnection, error) {
+			return []RawConnection{
+				{PID: 700, Transport: model.TransportQUIC, LocalIP: "0.0.0.0", LocalPort: 51000},
+				{PID: 700, Transport: model.TransportTCP, LocalIP: "192.168.1.10", LocalPort: 51001, RemoteIP: "1.1.1.1", RemotePort: 443, Status: "ESTABLISHED"},
+			}, nil
+		}),
+		WithProcInspector(func(_ context.Context, _ int32) ProcessInfo {
+			return ProcessInfo{Name: "chrome.exe", Executable: `C:\Program Files\Google\Chrome\Application\chrome.exe`}
+		}),
+	)
+
+	conns, err := poller.PollOnce(context.Background())
+	if err != nil {
+		t.Fatalf("PollOnce failed: %v", err)
+	}
+	// Only the TCP connection should appear in history; UDP must NOT create a connection on Windows.
+	if len(conns) != 1 || conns[0].Transport != model.TransportTCP {
+		t.Fatalf("expected only 1 TCP connection on Windows mode, got %+v", conns)
+	}
+
+	// Lookup for a captured QUIC flow using local port 51000 must resolve chrome.exe!
+	m, ok := poller.Lookup(FlowKey{
+		Transport:  model.TransportQUIC,
+		LocalIP:    "192.168.1.10",
+		LocalPort:  51000,
+		RemoteIP:   "1.1.1.1",
+		RemotePort: 443,
+	})
+	if !ok {
+		t.Fatalf("expected Lookup to attribute Windows UDP port 51000")
+	}
+	if m.AppName != "chrome.exe" || m.PID != 700 || m.RemoteIP != "1.1.1.1" || m.RemotePort != 443 {
+		t.Errorf("unexpected FlowMatch: %+v", m)
+	}
+}
+
+func TestPollerLookupAndRequestPollRateLimit(t *testing.T) {
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	listCalls := 0
+
+	poller := NewPoller(
+		WithClock(func() time.Time { return now }),
+		WithWindowsUDPMode(false),
+		WithConnLister(func(_ context.Context) ([]RawConnection, error) {
+			listCalls++
+			return []RawConnection{
+				{
+					PID:        42,
+					Transport:  model.TransportTCP,
+					LocalIP:    "192.168.1.10",
+					LocalPort:  54321,
+					RemoteIP:   "1.1.1.1",
+					RemotePort: 443,
+					Status:     "ESTABLISHED",
+				},
+			}, nil
+		}),
+		WithProcInspector(func(_ context.Context, _ int32) ProcessInfo {
+			return ProcessInfo{Name: "curl", Executable: "/usr/bin/curl"}
+		}),
+	)
+
+	// Burst of 10 immediate poll requests within the same second -> at most 1 PollOnce call.
+	polledCount := 0
+	for i := 0; i < 10; i++ {
+		now = now.Add(50 * time.Millisecond)
+		ok, _, err := poller.RequestPoll(context.Background())
+		if err != nil {
+			t.Fatalf("RequestPoll %d failed: %v", i, err)
+		}
+		if ok {
+			polledCount++
+		}
+	}
+	if polledCount != 1 || listCalls != 1 {
+		t.Fatalf("burst of 10 RequestPoll within 1s: polledCount=%d listCalls=%d, want 1", polledCount, listCalls)
+	}
+
+	// Lookup exact 5-tuple succeeds.
+	match, ok := poller.Lookup(FlowKey{
+		Transport:  model.TransportTCP,
+		LocalIP:    "192.168.1.10",
+		LocalPort:  54321,
+		RemoteIP:   "1.1.1.1",
+		RemotePort: 443,
+	})
+	if !ok || match.AppName != "curl" || match.PID != 42 {
+		t.Fatalf("Lookup exact flow = (%+v, %v), want curl PID 42", match, ok)
+	}
+
+	// After 1 second elapses, another immediate poll is permitted.
+	now = now.Add(1 * time.Second)
+	ok, _, err := poller.RequestPoll(context.Background())
+	if err != nil || !ok || listCalls != 2 {
+		t.Fatalf("RequestPoll after 1s = (%v, %v) listCalls=%d, want (true, nil) listCalls=2", ok, err, listCalls)
+	}
+}
+

@@ -100,7 +100,7 @@ func NewDetector(opts ...DetectorOption) *Detector {
 // Detect returns the estimated PQC ClientCapability for an application and protocol ("tls" or "ssh").
 func (d *Detector) Detect(ctx context.Context, protocol, appName, exePath string) model.ClientCapability {
 	proto := strings.ToLower(strings.TrimSpace(protocol))
-	if proto == "" {
+	if proto == "" || proto == "quic" {
 		proto = "tls"
 	}
 

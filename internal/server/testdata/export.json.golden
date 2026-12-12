@@ -1,12 +1,17 @@
 {
   "generated_at": "2026-12-12T12:00:00Z",
+  "capture": {
+    "state": "desactivada"
+  },
   "summary": {
     "apps_seen": 2,
     "total_connections": 2,
     "protected_connections": 1,
+    "confirmed_protected_connections": 0,
     "protected_percent": 50,
     "apps_to_update": 0,
     "destinations_without_pqc": 1,
+    "possible_downgrade_connections": 0,
     "indeterminate_connections": 0,
     "coverage_percent": 100
   },
@@ -53,6 +58,7 @@
       "pid": 2002,
       "app_name": "LegacyApp",
       "executable": "/usr/local/bin/legacy-app",
+      "transport": "tcp",
       "remote_ip": "198.51.100.10",
       "remote_port": 80,
       "hostname": "insecure.example",
@@ -72,6 +78,7 @@
         "support": "desconocido",
         "source": "sin datos"
       },
+      "evidence": "estimada",
       "verdict": "sin-cifrar",
       "verdict_label": "Sin cifrar",
       "action": "Conexión en texto claro sin cifrado; migra a un protocolo cifrado si está disponible."
@@ -80,6 +87,7 @@
       "pid": 1001,
       "app_name": "Google Chrome",
       "executable": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "transport": "tcp",
       "remote_ip": "1.1.1.1",
       "remote_port": 443,
       "hostname": "cloudflare.com",
@@ -124,6 +132,7 @@
         "min_version": "131",
         "algorithm": "X25519MLKEM768"
       },
+      "evidence": "estimada",
       "verdict": "protegida",
       "verdict_label": "Protegida (probable)",
       "action": "Protección probable contra harvest now, decrypt later (no se observa la negociación real)."

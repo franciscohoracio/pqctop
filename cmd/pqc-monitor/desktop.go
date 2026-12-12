@@ -14,6 +14,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"pqc-monitor/internal/capture"
 	"pqc-monitor/internal/clientcap"
 	"pqc-monitor/internal/model"
 	"pqc-monitor/internal/names"
@@ -33,9 +34,10 @@ var (
 
 // DesktopApp exposes Go methods and live snapshot events to the native Wails v2 webview.
 type DesktopApp struct {
-	ctx    context.Context
-	bgCtx  context.Context
-	cancel context.CancelFunc
+	ctx            context.Context
+	bgCtx          context.Context
+	cancel         context.CancelFunc
+	captureOnStart bool
 
 	st    *store.Store
 	coord *coordinator
@@ -44,26 +46,50 @@ type DesktopApp struct {
 
 func newDesktopApp(cfg cliConfig) *DesktopApp {
 	st := store.New()
-	poller := sockets.NewPoller(sockets.WithInterval(cfg.Interval))
+	quicPorts := cfg.QUICPorts
+	if len(quicPorts) == 0 {
+		quicPorts = sockets.DefaultQUICPorts
+	}
+	poller := sockets.NewPoller(
+		sockets.WithInterval(cfg.Interval),
+		sockets.WithQUICPorts(quicPorts),
+	)
 	resolver := names.NewResolver(names.WithLookupTimeout(1500 * time.Millisecond))
 	sched := probe.NewScheduler(probe.SchedulerConfig{
+		QUICPorts:  quicPorts,
 		NoPrivate:  cfg.NoPrivate,
 		NoSSH:      cfg.NoSSH,
 		Exclusions: cfg.Exclusions,
 	})
 	detector := clientcap.NewDetector(clientcap.WithKB(cfg.KB))
-	coord := newCoordinator(poller, resolver, sched, detector, st)
+	capMgr := capture.NewManager(capture.ManagerConfig{
+		QUICPorts: quicPorts,
+	})
+	coord := newCoordinator(poller, resolver, sched, detector, st).withCapture(capMgr)
 
-	return &DesktopApp{
-		st:    st,
-		coord: coord,
-		sched: sched,
+	app := &DesktopApp{
+		captureOnStart: cfg.Capture,
+		st:             st,
+		coord:          coord,
+		sched:          sched,
 	}
+	capMgr.OnStatus(func(capSt model.CaptureStatus) {
+		st.SetCaptureStatus(capSt)
+		if app.ctx != nil {
+			wailsEventsEmit(app.ctx, "capture-status", capSt)
+		}
+	})
+	return app
 }
 
 func (a *DesktopApp) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.bgCtx, a.cancel = context.WithCancel(ctx)
+
+	if a.captureOnStart {
+		capSt := a.coord.SetCapture(a.bgCtx, true)
+		wailsEventsEmit(a.ctx, "capture-status", capSt)
+	}
 
 	go a.coord.runBackground(a.bgCtx)
 
@@ -85,6 +111,9 @@ func (a *DesktopApp) startup(ctx context.Context) {
 }
 
 func (a *DesktopApp) shutdown(_ context.Context) {
+	if a.coord != nil {
+		a.coord.stopCaptureLoop()
+	}
 	if a.cancel != nil {
 		a.cancel()
 	}
@@ -98,8 +127,26 @@ func (a *DesktopApp) GetSnapshot() model.Snapshot {
 	return a.st.Snapshot()
 }
 
+// SetCapture enables or disables optional passive handshake capture for the current session.
+func (a *DesktopApp) SetCapture(enabled bool) (model.CaptureStatus, error) {
+	ctx := a.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	st := a.coord.SetCapture(ctx, enabled)
+	if a.ctx != nil {
+		wailsEventsEmit(a.ctx, "capture-status", st)
+	}
+	return st, nil
+}
+
 // ProbeHost performs an on-demand manual TLS or SSH probe ignoring the cache.
 func (a *DesktopApp) ProbeHost(target string) (model.ProbeResult, error) {
+	return a.ProbeHostWithTransport(target, model.TransportTCP)
+}
+
+// ProbeHostWithTransport performs an on-demand manual TLS, SSH, or QUIC probe ignoring the cache.
+func (a *DesktopApp) ProbeHostWithTransport(target string, transport string) (model.ProbeResult, error) {
 	host, port, err := probe.ParseHostPort(target)
 	if err != nil {
 		return model.ProbeResult{}, err
@@ -108,10 +155,10 @@ func (a *DesktopApp) ProbeHost(target string) (model.ProbeResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return a.sched.ProbeManual(ctx, host, port), nil
+	return a.sched.ProbeManualWithTransport(ctx, host, port, transport), nil
 }
 
-// SaveExport opens a native "Save As..." dialog and writes the requested export format (json, csv, md).
+// SaveExport opens a native "Save As..." dialog and writes the requested export format (json, csv, md, cbom).
 // Returns the chosen file path, or "" if the user cancelled the dialog.
 func (a *DesktopApp) SaveExport(format string) (string, error) {
 	f := strings.ToLower(strings.TrimSpace(format))
@@ -141,6 +188,11 @@ func (a *DesktopApp) SaveExport(format string) (string, error) {
 		defaultFilename = "pqc-monitor-report.md"
 		filterName = "Markdown (*.md)"
 		filterPattern = "*.md"
+	case "cbom", "cdx", "cyclonedx":
+		data, err = server.ExportCBOMWithOptions(snap, server.CBOMOptions{ToolVersion: version})
+		defaultFilename = "pqc-monitor-cbom.cdx.json"
+		filterName = "CycloneDX CBOM (*.cdx.json)"
+		filterPattern = "*.cdx.json"
 	default:
 		return "", fmt.Errorf("formato de exportación inválido: %q", format)
 	}

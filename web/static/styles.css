@@ -12,6 +12,8 @@
 
   --c-protegida: #15803d;
   --c-protegida-bg: #dcfce7;
+  --c-downgrade: #9333ea;
+  --c-downgrade-bg: #f3e8ff;
   --c-actualiza: #b45309;
   --c-actualiza-bg: #fef3c7;
   --c-servidor: #0369a1;
@@ -45,6 +47,8 @@
 
     --c-protegida: #4ade80;
     --c-protegida-bg: #143624;
+    --c-downgrade: #c084fc;
+    --c-downgrade-bg: #3b175c;
     --c-actualiza: #fbbf24;
     --c-actualiza-bg: #3b2c12;
     --c-servidor: #38bdf8;
@@ -247,6 +251,150 @@ code {
 .card-ok .card-value { color: var(--c-protegida); }
 .card-warn .card-value { color: var(--c-actualiza); }
 .card-danger .card-value { color: var(--c-legacy); }
+.card-downgrade .card-value { color: var(--c-downgrade); }
+
+.capture-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-capture-off {
+  color: var(--text-muted);
+}
+
+.status-capture-on {
+  color: var(--c-protegida);
+  border-color: var(--c-protegida);
+  background: var(--c-protegida-bg);
+}
+
+.status-capture-unavail {
+  color: var(--c-actualiza);
+  border-color: var(--c-actualiza);
+  background: var(--c-actualiza-bg);
+}
+
+.capture-banner {
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--c-actualiza);
+  background: var(--c-actualiza-bg);
+  color: var(--text);
+  font-size: 0.85rem;
+}
+
+.capture-banner code {
+  background: var(--surface);
+}
+
+.quic-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+.evidence-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  vertical-align: middle;
+}
+
+.ech-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--c-servidor);
+  background: var(--c-servidor-bg);
+}
+
+.transport-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.transport-quic {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 1000;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 560px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+  padding: 18px 20px;
+}
+
+.modal-body {
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.modal-body strong {
+  color: var(--text);
+}
+
+.modal-body pre {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
 
 .tabs {
   display: flex;
@@ -376,6 +524,7 @@ code {
 }
 
 .badge-protegida { color: var(--c-protegida); background: var(--c-protegida-bg); }
+.badge-posible-downgrade { color: var(--c-downgrade); background: var(--c-downgrade-bg); }
 .badge-actualiza-app { color: var(--c-actualiza); background: var(--c-actualiza-bg); }
 .badge-servidor-listo { color: var(--c-servidor); background: var(--c-servidor-bg); }
 .badge-sin-pqc-proveedor { color: var(--c-proveedor); background: var(--c-proveedor-bg); }
@@ -412,6 +561,7 @@ code {
 }
 
 .bar-seg-protegida { background: var(--c-protegida); }
+.bar-seg-posible-downgrade { background: var(--c-downgrade); }
 .bar-seg-actualiza-app { background: var(--c-actualiza); }
 .bar-seg-servidor-listo { background: var(--c-servidor); }
 .bar-seg-sin-pqc-proveedor { background: var(--c-proveedor); }

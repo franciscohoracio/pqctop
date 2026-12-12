@@ -9,11 +9,13 @@ import (
 // and per-verdict counts, and sorts apps from most severe to least severe.
 func AggregateApps(conns []Connection) []AppSummary {
 	type appBucket struct {
-		appName    string
-		executable string
-		client     ClientCapability
-		verdicts   []Verdict
-		reasons    map[Verdict]string
+		appName          string
+		executable       string
+		client           ClientCapability
+		verdicts         []Verdict
+		reasons          map[Verdict]string
+		allProtConfirmed bool
+		hasProt          bool
 	}
 
 	buckets := make(map[string]*appBucket)
@@ -29,24 +31,29 @@ func AggregateApps(conns []Connection) []AppSummary {
 				name = c.Client.AppName
 			}
 			b = &appBucket{
-				appName:    name,
-				executable: c.Executable,
-				client:     c.Client,
-				reasons:    make(map[Verdict]string),
+				appName:          name,
+				executable:       c.Executable,
+				client:           c.Client,
+				reasons:          make(map[Verdict]string),
+				allProtConfirmed: true,
 			}
 			buckets[key] = b
 		} else {
-			// Prefer a richer client capability if a later connection has one.
-			if b.client.Support == "" || b.client.Support == ClientDesconocido {
-				if c.Client.Support != "" && c.Client.Support != ClientDesconocido {
-					b.client = c.Client
-					if c.Client.AppName != "" {
-						b.appName = c.Client.AppName
-					}
+			// Prefer observed or richer client capability if a later connection has one.
+			if clientRank(c.Client) > clientRank(b.client) {
+				b.client = c.Client
+				if c.Client.AppName != "" {
+					b.appName = c.Client.AppName
 				}
 			}
 		}
 		b.verdicts = append(b.verdicts, c.Verdict)
+		if c.Verdict == VerdictProtegida {
+			b.hasProt = true
+			if c.Evidence != EvidenceObservada {
+				b.allProtConfirmed = false
+			}
+		}
 		if c.VerdictReason != "" && b.reasons[c.Verdict] == "" {
 			b.reasons[c.Verdict] = c.VerdictReason
 		}
@@ -55,6 +62,10 @@ func AggregateApps(conns []Connection) []AppSummary {
 	apps := make([]AppSummary, 0, len(buckets))
 	for _, b := range buckets {
 		worst := Worst(b.verdicts...)
+		ev := EvidenceEstimada
+		if worst == VerdictProtegida && b.hasProt && b.allProtConfirmed {
+			ev = EvidenceObservada
+		}
 		apps = append(apps, AppSummary{
 			AppName:          b.appName,
 			Executable:       b.executable,
@@ -62,7 +73,7 @@ func AggregateApps(conns []Connection) []AppSummary {
 			DestinationCount: len(b.verdicts),
 			WorstVerdict:     worst,
 			VerdictCounts:    CountVerdicts(b.verdicts),
-			Action:           RecommendedAction(worst, b.appName, b.client.MinVersion, b.reasons[worst]),
+			Action:           RecommendedActionWithEvidence(worst, ev, b.appName, b.client.MinVersion, b.reasons[worst]),
 		})
 	}
 
@@ -79,6 +90,19 @@ func AggregateApps(conns []Connection) []AppSummary {
 	})
 
 	return apps
+}
+
+func clientRank(c ClientCapability) int {
+	if c.Support == "" || c.Support == ClientDesconocido {
+		return 0
+	}
+	if c.Confidence == ClientConfidenceObservada {
+		return 3
+	}
+	if c.Confidence == ClientConfidenceAlta {
+		return 2
+	}
+	return 1
 }
 
 // ComputeSummary calculates the dashboard summary metrics from aggregated apps and connections.
@@ -99,6 +123,11 @@ func ComputeSummary(apps []AppSummary, conns []Connection) Summary {
 		switch c.Verdict {
 		case VerdictProtegida:
 			s.ProtectedConnections++
+			if c.Evidence == EvidenceObservada {
+				s.ConfirmedProtectedConnections++
+			}
+		case VerdictPosibleDowngrade:
+			s.PossibleDowngradeConnections++
 		case VerdictIndeterminado:
 			s.IndeterminateConnections++
 		}

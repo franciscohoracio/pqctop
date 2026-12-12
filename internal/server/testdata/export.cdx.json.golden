@@ -1,0 +1,304 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:11111111-2222-4333-8444-555555555555",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-12T12:00:00Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "pqc-monitor",
+          "version": "0.2.0"
+        }
+      ]
+    },
+    "component": {
+      "type": "device",
+      "bom-ref": "host:local",
+      "name": "workstation.local"
+    }
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "alg:ECDSA-SHA256",
+      "name": "ECDSA-SHA256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "alg:X25519",
+      "name": "X25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "alg:X25519MLKEM768",
+      "name": "X25519MLKEM768",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "nistQuantumSecurityLevel": 3
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-monitor:pqc",
+          "value": "true"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "alg:sntrup761x25519-sha512@openssh.com",
+      "name": "sntrup761x25519-sha512@openssh.com",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem"
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-monitor:pqc",
+          "value": "true"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "app:8906bf52486d",
+      "name": "Google Chrome",
+      "version": "156.0.0.0",
+      "properties": [
+        {
+          "name": "pqc-monitor:executable",
+          "value": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "app:d0195b967dfd",
+      "name": "OpenSSH",
+      "version": "9.9p1",
+      "properties": [
+        {
+          "name": "pqc-monitor:executable",
+          "value": "/usr/bin/ssh"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "app:f0da955d46aa",
+      "name": "curl",
+      "properties": [
+        {
+          "name": "pqc-monitor:executable",
+          "value": "/usr/bin/curl"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "cert:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "cloudflare.com",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "cloudflare.com",
+          "issuerName": "WE1",
+          "notValidAfter": "2027-06-01T00:00:00Z",
+          "signatureAlgorithmRef": "alg:ECDSA-SHA256"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "proto:quic:cloudflare.com:443:1.3",
+      "name": "cloudflare.com:443",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cryptoRefArray": [
+            "alg:X25519MLKEM768"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-monitor:evidence",
+          "value": "observada"
+        },
+        {
+          "name": "pqc-monitor:transport",
+          "value": "quic"
+        },
+        {
+          "name": "pqc-monitor:verdict",
+          "value": "protegida"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "proto:tcp:classic.example.com:443:1.3",
+      "name": "classic.example.com:443",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cryptoRefArray": [
+            "alg:X25519"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-monitor:evidence",
+          "value": "estimada"
+        },
+        {
+          "name": "pqc-monitor:transport",
+          "value": "tcp"
+        },
+        {
+          "name": "pqc-monitor:verdict",
+          "value": "sin-pqc-proveedor"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "proto:tcp:cloudflare.com:443:1.3",
+      "name": "cloudflare.com:443",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cryptoRefArray": [
+            "alg:X25519MLKEM768",
+            "cert:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-monitor:evidence",
+          "value": "estimada"
+        },
+        {
+          "name": "pqc-monitor:transport",
+          "value": "tcp"
+        },
+        {
+          "name": "pqc-monitor:verdict",
+          "value": "servidor-listo"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "proto:tcp:git.example.com:22:2.0",
+      "name": "git.example.com:22",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "ssh",
+          "version": "2.0",
+          "cryptoRefArray": [
+            "alg:sntrup761x25519-sha512@openssh.com"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "pqc-monitor:evidence",
+          "value": "observada"
+        },
+        {
+          "name": "pqc-monitor:transport",
+          "value": "tcp"
+        },
+        {
+          "name": "pqc-monitor:verdict",
+          "value": "protegida"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "app:8906bf52486d",
+      "dependsOn": [
+        "proto:quic:cloudflare.com:443:1.3",
+        "proto:tcp:cloudflare.com:443:1.3"
+      ]
+    },
+    {
+      "ref": "app:d0195b967dfd",
+      "dependsOn": [
+        "proto:tcp:git.example.com:22:2.0"
+      ]
+    },
+    {
+      "ref": "app:f0da955d46aa",
+      "dependsOn": [
+        "proto:tcp:classic.example.com:443:1.3",
+        "proto:tcp:cloudflare.com:443:1.3"
+      ]
+    },
+    {
+      "ref": "cert:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dependsOn": [
+        "alg:ECDSA-SHA256"
+      ]
+    },
+    {
+      "ref": "proto:quic:cloudflare.com:443:1.3",
+      "dependsOn": [
+        "alg:X25519MLKEM768"
+      ]
+    },
+    {
+      "ref": "proto:tcp:classic.example.com:443:1.3",
+      "dependsOn": [
+        "alg:X25519"
+      ]
+    },
+    {
+      "ref": "proto:tcp:cloudflare.com:443:1.3",
+      "dependsOn": [
+        "alg:X25519MLKEM768",
+        "cert:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+    },
+    {
+      "ref": "proto:tcp:git.example.com:22:2.0",
+      "dependsOn": [
+        "alg:sntrup761x25519-sha512@openssh.com"
+      ]
+    }
+  ]
+}

@@ -290,3 +290,109 @@ func TestAPIRoutesAndErrorBranches(t *testing.T) {
 		t.Errorf("non-flusher SSE status = %d, want 500", nf.code)
 	}
 }
+
+func TestAPICaptureTokenProtectedAndManualQUICAndCBOMExport(t *testing.T) {
+	st := store.New()
+	defer st.Close()
+
+	var gotQUICProbe bool
+	sched := probe.NewScheduler(probe.SchedulerConfig{
+		QUICProbe: func(_ context.Context, host string, port uint16, sni string) model.ProbeResult {
+			gotQUICProbe = true
+			return model.ProbeResult{
+				Host:        host,
+				Port:        port,
+				Transport:   model.TransportQUIC,
+				Protocol:    "tls",
+				SNI:         sni,
+				TLSVersion:  model.TLSVersion13,
+				CurveID:     model.CurveX25519MLKEM768,
+				CurveName:   "X25519MLKEM768",
+				ServerState: model.ServerStatePQC,
+			}
+		},
+	})
+
+	tok := "0123456789abcdef0123456789abcdef"
+	var captureEnabled bool
+	h := NewHandler(Config{
+		Store:     st,
+		Scheduler: sched,
+		SetCapture: func(enabled bool) model.CaptureStatus {
+			captureEnabled = enabled
+			if enabled {
+				return model.CaptureStatus{State: model.CaptureStateActiva, Interfaces: []string{"en0"}}
+			}
+			return model.CaptureStatus{State: model.CaptureStateDesactivada}
+		},
+		ToolVersion: "0.2.0",
+		Port:        8080,
+		Token:       tok,
+	})
+
+	// 1. POST /api/capture without token -> rejected (401/403).
+	reqNoTok := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/capture", strings.NewReader(`{"enabled":true}`))
+	reqNoTok.Host = "127.0.0.1:8080"
+	reqNoTok.Header.Set("Origin", "http://127.0.0.1:8080")
+	recNoTok := httptest.NewRecorder()
+	h.ServeHTTP(recNoTok, reqNoTok)
+	if recNoTok.Code != http.StatusUnauthorized && recNoTok.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/capture without token status = %d, want 401/403", recNoTok.Code)
+	}
+	if captureEnabled {
+		t.Fatalf("capture must not be enabled without valid token")
+	}
+
+	// 2. POST /api/capture with valid token + Origin -> 200 activa.
+	reqCap := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/capture", strings.NewReader(`{"enabled":true}`))
+	reqCap.Host = "127.0.0.1:8080"
+	reqCap.Header.Set("Origin", "http://127.0.0.1:8080")
+	reqCap.Header.Set("X-PQC-Token", tok)
+	recCap := httptest.NewRecorder()
+	h.ServeHTTP(recCap, reqCap)
+	if recCap.Code != http.StatusOK || !captureEnabled {
+		t.Fatalf("POST /api/capture authorized status=%d enabled=%v", recCap.Code, captureEnabled)
+	}
+	var stResp model.CaptureStatus
+	if err := json.NewDecoder(recCap.Body).Decode(&stResp); err != nil {
+		t.Fatal(err)
+	}
+	if stResp.State != model.CaptureStateActiva {
+		t.Errorf("CaptureStatus = %+v, want activa", stResp)
+	}
+
+	// 3. POST /api/probe with quic:true invokes QUICProbe.
+	reqQ := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/probe", strings.NewReader(`{"target":"cloudflare.com","quic":true}`))
+	reqQ.Host = "127.0.0.1:8080"
+	reqQ.Header.Set("Origin", "http://127.0.0.1:8080")
+	reqQ.Header.Set("X-PQC-Token", tok)
+	recQ := httptest.NewRecorder()
+	h.ServeHTTP(recQ, reqQ)
+	if recQ.Code != http.StatusOK || !gotQUICProbe {
+		t.Fatalf("POST /api/probe quic status=%d gotQUIC=%v", recQ.Code, gotQUICProbe)
+	}
+	var pr model.ProbeResult
+	if err := json.NewDecoder(recQ.Body).Decode(&pr); err != nil {
+		t.Fatal(err)
+	}
+	if pr.Transport != model.TransportQUIC || pr.CurveName != "X25519MLKEM768" {
+		t.Errorf("unexpected QUIC ProbeResult: %+v", pr)
+	}
+
+	// 4. GET /api/export?format=cbom returns CycloneDX 1.6 JSON.
+	reqCBOM := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/export?format=cbom", nil)
+	reqCBOM.Host = "127.0.0.1:8080"
+	reqCBOM.Header.Set("X-PQC-Token", tok)
+	recCBOM := httptest.NewRecorder()
+	h.ServeHTTP(recCBOM, reqCBOM)
+	if recCBOM.Code != http.StatusOK {
+		t.Fatalf("GET /api/export?format=cbom status=%d, want 200", recCBOM.Code)
+	}
+	if !strings.Contains(recCBOM.Header().Get("Content-Disposition"), ".cdx.json") {
+		t.Errorf("expected .cdx.json Content-Disposition, got %q", recCBOM.Header().Get("Content-Disposition"))
+	}
+	if !strings.Contains(recCBOM.Body.String(), `"specVersion": "1.6"`) {
+		t.Errorf("CBOM response missing specVersion 1.6")
+	}
+}
+

@@ -27,6 +27,8 @@ var (
 	DefaultTLSPorts = []uint16{443, 8443, 993, 995, 465, 636, 853, 5223}
 	// DefaultSSHPorts are probed as SSH per server-probing spec.
 	DefaultSSHPorts = []uint16{22}
+	// DefaultQUICPorts are probed as QUIC when transport is "quic".
+	DefaultQUICPorts = []uint16{443}
 	// DefaultPlaintextPorts are classified as plaintext without probing.
 	DefaultPlaintextPorts = []uint16{80, 21, 23, 110, 143}
 
@@ -119,10 +121,14 @@ type TLSProbeFunc func(ctx context.Context, host string, port uint16, sni string
 // SSHProbeFunc executes a single SSH probe.
 type SSHProbeFunc func(ctx context.Context, host string, port uint16) model.ProbeResult
 
+// QUICProbeFunc executes a single QUIC Initial probe.
+type QUICProbeFunc func(ctx context.Context, host string, port uint16, sni string) model.ProbeResult
+
 // SchedulerConfig configures port classification, limits, cache TTLs, and exclusions.
 type SchedulerConfig struct {
 	TLSPorts       []uint16
 	SSHPorts       []uint16
+	QUICPorts      []uint16
 	PlaintextPorts []uint16
 	MaxConcurrency int
 	Timeout        time.Duration
@@ -133,6 +139,7 @@ type SchedulerConfig struct {
 	Exclusions     *Exclusions
 	TLSProbe       TLSProbeFunc
 	SSHProbe       SSHProbeFunc
+	QUICProbe      QUICProbeFunc
 	Clock          func() time.Time
 }
 
@@ -141,10 +148,11 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
-// Scheduler coordinates bounded, cached, exclusion-aware TLS/SSH probing.
+// Scheduler coordinates bounded, cached, exclusion-aware TLS/SSH/QUIC probing.
 type Scheduler struct {
 	tlsPorts       map[uint16]struct{}
 	sshPorts       map[uint16]struct{}
+	quicPorts      map[uint16]struct{}
 	plaintextPorts map[uint16]struct{}
 	timeout        time.Duration
 	successTTL     time.Duration
@@ -153,9 +161,10 @@ type Scheduler struct {
 	noSSH          bool
 	exclusions     *Exclusions
 
-	probeTLS TLSProbeFunc
-	probeSSH SSHProbeFunc
-	now      func() time.Time
+	probeTLS  TLSProbeFunc
+	probeSSH  SSHProbeFunc
+	probeQUIC QUICProbeFunc
+	now       func() time.Time
 
 	sem chan struct{}
 
@@ -172,6 +181,10 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 	sshList := cfg.SSHPorts
 	if len(sshList) == 0 {
 		sshList = DefaultSSHPorts
+	}
+	quicList := cfg.QUICPorts
+	if len(quicList) == 0 {
+		quicList = DefaultQUICPorts
 	}
 	plainList := cfg.PlaintextPorts
 	if len(plainList) == 0 {
@@ -201,6 +214,7 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 	s := &Scheduler{
 		tlsPorts:       portSet(tlsList),
 		sshPorts:       portSet(sshList),
+		quicPorts:      portSet(quicList),
 		plaintextPorts: portSet(plainList),
 		timeout:        timeout,
 		successTTL:     successTTL,
@@ -227,13 +241,36 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 			return ProbeSSH(ctx, host, port, WithSSHTimeout(s.timeout))
 		}
 	}
+	if cfg.QUICProbe != nil {
+		s.probeQUIC = cfg.QUICProbe
+	} else {
+		s.probeQUIC = func(ctx context.Context, host string, port uint16, sni string) model.ProbeResult {
+			return ProbeQUIC(ctx, host, port, sni, WithQUICTimeout(s.timeout))
+		}
+	}
 
 	return s
 }
 
-// Probe evaluates a discovered destination, respecting exclusions, plaintext/unlisted ports,
-// cache TTL, concurrency limit, and timeout.
+// Probe evaluates a discovered TCP destination.
 func (s *Scheduler) Probe(ctx context.Context, ip string, port uint16, hostname string) model.ProbeResult {
+	return s.ProbeWithTransport(ctx, ip, port, hostname, model.TransportTCP)
+}
+
+// ProbeWithTransport evaluates a discovered destination for the given transport ("tcp" or "quic"),
+// respecting exclusions, plaintext/unlisted ports, cache TTL, concurrency limit, and timeout.
+func (s *Scheduler) ProbeWithTransport(ctx context.Context, ip string, port uint16, hostname, transport string) model.ProbeResult {
+	return s.probeInternal(ctx, ip, port, hostname, transport, false)
+}
+
+// ProbeFresh probes the exact IP with the observed SNI and transport, bypassing the cache
+// if the cached entry used a different SNI (used for downgrade confirmation per design D7).
+func (s *Scheduler) ProbeFresh(ctx context.Context, ip string, port uint16, sni, transport string) model.ProbeResult {
+	return s.probeInternal(ctx, ip, port, sni, transport, true)
+}
+
+func (s *Scheduler) probeInternal(ctx context.Context, ip string, port uint16, hostname, transport string, requireMatchingSNI bool) model.ProbeResult {
+	tr := normalizeProbeTransport(transport)
 	displayHost := ip
 	if hostname != "" {
 		displayHost = hostname
@@ -243,6 +280,7 @@ func (s *Scheduler) Probe(ctx context.Context, ip string, port uint16, hostname 
 		return model.ProbeResult{
 			Host:        displayHost,
 			Port:        port,
+			Transport:   tr,
 			ServerState: model.ServerStateExcluido,
 			Reason:      "excluido por configuración",
 			ProbedAt:    s.now().UTC(),
@@ -252,49 +290,71 @@ func (s *Scheduler) Probe(ctx context.Context, ip string, port uint16, hostname 
 		return model.ProbeResult{
 			Host:        displayHost,
 			Port:        port,
+			Transport:   tr,
 			ServerState: model.ServerStateExcluido,
 			Reason:      "red privada excluida",
 			ProbedAt:    s.now().UTC(),
 		}
 	}
 
-	if _, isPlain := s.plaintextPorts[port]; isPlain {
-		return model.ProbeResult{
-			Host:        displayHost,
-			Port:        port,
-			Protocol:    "plaintext",
-			ServerState: model.ServerStateTextoClaro,
-			Reason:      "puerto en texto claro",
-			ProbedAt:    s.now().UTC(),
+	var isTLS, isSSH, isQUIC bool
+	if tr == model.TransportQUIC {
+		_, isQUIC = s.quicPorts[port]
+		if !isQUIC {
+			return model.ProbeResult{
+				Host:        displayHost,
+				Port:        port,
+				Transport:   tr,
+				ServerState: model.ServerStateNoAuditado,
+				Reason:      fmt.Sprintf("puerto %d no auditado", port),
+				ProbedAt:    s.now().UTC(),
+			}
+		}
+	} else {
+		if _, isPlain := s.plaintextPorts[port]; isPlain {
+			return model.ProbeResult{
+				Host:        displayHost,
+				Port:        port,
+				Transport:   tr,
+				Protocol:    "plaintext",
+				ServerState: model.ServerStateTextoClaro,
+				Reason:      "puerto en texto claro",
+				ProbedAt:    s.now().UTC(),
+			}
+		}
+
+		_, isTLS = s.tlsPorts[port]
+		_, isSSH = s.sshPorts[port]
+
+		if isSSH && s.noSSH {
+			return model.ProbeResult{
+				Host:        displayHost,
+				Port:        port,
+				Transport:   tr,
+				Protocol:    "ssh",
+				ServerState: model.ServerStateExcluido,
+				Reason:      "sondeo SSH desactivado",
+				ProbedAt:    s.now().UTC(),
+			}
+		}
+		if !isTLS && !isSSH {
+			return model.ProbeResult{
+				Host:        displayHost,
+				Port:        port,
+				Transport:   tr,
+				ServerState: model.ServerStateNoAuditado,
+				Reason:      fmt.Sprintf("puerto %d no auditado", port),
+				ProbedAt:    s.now().UTC(),
+			}
 		}
 	}
 
-	_, isTLS := s.tlsPorts[port]
-	_, isSSH := s.sshPorts[port]
-
-	if isSSH && s.noSSH {
-		return model.ProbeResult{
-			Host:        displayHost,
-			Port:        port,
-			Protocol:    "ssh",
-			ServerState: model.ServerStateExcluido,
-			Reason:      "sondeo SSH desactivado",
-			ProbedAt:    s.now().UTC(),
-		}
-	}
-	if !isTLS && !isSSH {
-		return model.ProbeResult{
-			Host:        displayHost,
-			Port:        port,
-			ServerState: model.ServerStateNoAuditado,
-			Reason:      fmt.Sprintf("puerto %d no auditado", port),
-			ProbedAt:    s.now().UTC(),
-		}
-	}
-
-	key := cacheKey(displayHost, port)
+	key := cacheKey(displayHost, port, tr)
+	wantSNI := sanitizeSNI(hostname)
 	if cached, ok := s.getCached(key); ok {
-		return cached
+		if !requireMatchingSNI || isSSH || strings.EqualFold(cached.SNI, wantSNI) {
+			return cached
+		}
 	}
 
 	// Acquire bounded concurrency slot.
@@ -303,10 +363,11 @@ func (s *Scheduler) Probe(ctx context.Context, ip string, port uint16, hostname 
 		defer func() { <-s.sem }()
 	case <-ctx.Done():
 		res := model.ProbeResult{
-			Host:     displayHost,
-			Port:     port,
-			Error:    formatProbeError(ctx.Err()),
-			ProbedAt: s.now().UTC(),
+			Host:      displayHost,
+			Port:      port,
+			Transport: tr,
+			Error:     formatProbeError(ctx.Err()),
+			ProbedAt:  s.now().UTC(),
 		}
 		res.ServerState, res.Reason = model.ClassifyServer(res)
 		return res
@@ -314,17 +375,25 @@ func (s *Scheduler) Probe(ctx context.Context, ip string, port uint16, hostname 
 
 	// Re-check cache after waiting on semaphore.
 	if cached, ok := s.getCached(key); ok {
-		return cached
+		if !requireMatchingSNI || isSSH || strings.EqualFold(cached.SNI, wantSNI) {
+			return cached
+		}
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
 	var res model.ProbeResult
-	if isSSH {
+	switch {
+	case isQUIC:
+		res = s.probeQUIC(probeCtx, ip, port, hostname)
+	case isSSH:
 		res = s.probeSSH(probeCtx, ip, port)
-	} else {
+	default:
 		res = s.probeTLS(probeCtx, ip, port, hostname)
+	}
+	if res.Transport == "" {
+		res.Transport = tr
 	}
 	res.ProbedAt = s.now().UTC()
 
@@ -336,21 +405,42 @@ func (s *Scheduler) Probe(ctx context.Context, ip string, port uint16, hostname 
 	return res
 }
 
-// ProbeManual probes an arbitrary host[:port] on demand, ignoring the cache and exclusions.
-// Protocol is selected by port (SSH if in configured SSH ports; otherwise TLS, default port 443).
+// ProbeManual probes an arbitrary host[:port] over TCP on demand, ignoring cache and exclusions.
 func (s *Scheduler) ProbeManual(ctx context.Context, host string, port uint16) model.ProbeResult {
+	return s.ProbeManualWithTransport(ctx, host, port, model.TransportTCP)
+}
+
+// ProbeManualWithTransport probes an arbitrary host[:port] on demand, ignoring cache and exclusions.
+// If transport is "quic", runs a QUIC probe (default port 443); otherwise selects SSH or TLS by port.
+func (s *Scheduler) ProbeManualWithTransport(ctx context.Context, host string, port uint16, transport string) model.ProbeResult {
 	if port == 0 {
 		port = 443
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
+	tr := normalizeProbeTransport(transport)
+	if tr == model.TransportQUIC {
+		res := s.probeQUIC(probeCtx, host, port, host)
+		if res.Transport == "" {
+			res.Transport = model.TransportQUIC
+		}
+		res.ProbedAt = s.now().UTC()
+		return res
+	}
+
 	if _, isSSH := s.sshPorts[port]; isSSH {
 		res := s.probeSSH(probeCtx, host, port)
+		if res.Transport == "" {
+			res.Transport = model.TransportTCP
+		}
 		res.ProbedAt = s.now().UTC()
 		return res
 	}
 	res := s.probeTLS(probeCtx, host, port, host)
+	if res.Transport == "" {
+		res.Transport = model.TransportTCP
+	}
 	res.ProbedAt = s.now().UTC()
 	return res
 }
@@ -408,8 +498,17 @@ func (s *Scheduler) putCache(key string, res model.ProbeResult, ttl time.Duratio
 	s.mu.Unlock()
 }
 
-func cacheKey(host string, port uint16) string {
-	return net.JoinHostPort(strings.ToLower(strings.TrimSpace(host)), strconv.Itoa(int(port)))
+func normalizeProbeTransport(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "quic", "udp":
+		return model.TransportQUIC
+	default:
+		return model.TransportTCP
+	}
+}
+
+func cacheKey(host string, port uint16, transport string) string {
+	return net.JoinHostPort(strings.ToLower(strings.TrimSpace(host)), strconv.Itoa(int(port))) + "/" + normalizeProbeTransport(transport)
 }
 
 func portSet(ports []uint16) map[uint16]struct{} {

@@ -7,11 +7,12 @@ Aplicación de escritorio open source (Apache-2.0) multiplataforma (**macOS, Win
 ## Qué hace
 
 - Se abre como **aplicación de escritorio nativa** (Wails v2 sobre el webview del sistema operativo: `WKWebView`, `WebView2`, `WebKitGTK`), sin abrir tu navegador ni exponer puertos TCP locales.
-- Descubre las conexiones TCP salientes activas y las atribuye a su aplicación y PID, conservando un historial durante la sesión.
-- Sondea activamente los servidores TLS y SSH de esos destinos para detectar soporte de intercambio de claves híbrido post-cuántico (como `X25519MLKEM768` o `mlkem768x25519-sha256`), y marca por puerto los protocolos en texto claro.
-- Estima la capacidad PQC de las aplicaciones locales (binarios Go vía `debug/buildinfo`, cliente OpenSSH vía `-V` y base de conocimiento embebida `data/apps.json`).
-- Combina ambos lados en un veredicto accionable (`protegida`, `actualiza-app`, `servidor-listo`, `sin-pqc-proveedor`, `legacy`, `sin-cifrar` o `indeterminado`), con exportación nativa a JSON, CSV y Markdown, modo servidor web opcional (`--web`) y CLI (`--json`, `probe`).
-- Funciona completamente en local: sin telemetría, sin drivers y sin interceptar tráfico.
+- Descubre conexiones salientes **TCP** y **QUIC/HTTP3 (UDP)** (sockets UDP conectados en macOS y Linux; vía captura pasiva en Windows) y las atribuye a su aplicación y PID, conservando un historial durante la sesión.
+- Sondea activamente los servidores **TLS**, **QUIC v1** y **SSH** de esos destinos para detectar soporte de intercambio de claves híbrido post-cuántico (como `X25519MLKEM768` o `mlkem768x25519-sha256`), y marca por puerto los protocolos en texto claro.
+- Ofrece un modo opcional de **captura pasiva de metadatos de handshake** (`--capture` o interruptor en la GUI, desactivado por defecto), en memoria y sin elevación de privilegios, para confirmar el grupo/KEX realmente negociado (`observada`), obtener el SNI real y detectar posibles *downgrades*.
+- Estima la capacidad PQC de las aplicaciones locales (binarios Go vía `debug/buildinfo`, cliente OpenSSH vía `-V` y base de conocimiento embebida `data/apps.json`), priorizando la capacidad observada cuando la captura está activa.
+- Combina ambos lados en un veredicto accionable con evidencia (`protegida`, `posible-downgrade`, `actualiza-app`, `servidor-listo`, `sin-pqc-proveedor`, `legacy`, `sin-cifrar` o `indeterminado`), con exportación nativa a **JSON**, **CSV**, **Markdown** y **CBOM CycloneDX 1.6 (`.cdx.json`)**, modo servidor web opcional (`--web`) y CLI para CI (`--json`, `--cbom`, `--fail-on`, `--duration`, `probe`).
+- Funciona completamente en local: sin telemetría, sin MITM y sin guardar paquetes en disco.
 
 ## Instalación
 
@@ -65,7 +66,7 @@ No requiere Node.js ni npm (la interfaz vanilla `web/static` se embebe con `embe
 
 ### Avisos de Gatekeeper (macOS) y SmartScreen (Windows)
 
-En el MVP1 los binarios de release no están notarizados (eso requiere cuenta de pago), pero el bundle de macOS sí se firma en modo **ad-hoc** —gratis— al compilarlo o instalarlo, así que macOS no lo marca como “dañado”. En Windows no hay firma Authenticode (con checksums SHA-256):
+Los binarios de release no están notarizados (eso requiere cuenta de pago), pero el bundle de macOS sí se firma en modo **ad-hoc** —gratis— al compilarlo o instalarlo, así que macOS no lo marca como “dañado”. En Windows no hay firma Authenticode (con checksums SHA-256):
 
 - **macOS (Gatekeeper):** lo más simple es instalar con `scripts/install-macos.sh`, que descarga sin cuarentena, verifica el SHA-256 y firma el bundle. Si abres el `.app` descargado por el navegador sin ese paso, macOS pedirá confirmación: **Ajustes del Sistema → Privacidad y seguridad → “Abrir de todos modos”** (una sola vez). Como alternativa manual:
   ```bash
@@ -80,15 +81,17 @@ En el MVP1 los binarios de release no están notarizados (eso requiere cuenta de
 
 Abre `pqc-monitor.app` (macOS), `pqc-monitor.exe` (Windows) o ejecuta el binario sin flags en Linux. Se abrirá directamente la ventana de la aplicación sin abrir ningún navegador ni escuchar en ningún puerto TCP.
 
-### Modo CLI (`--version`, `--json` y `probe`)
+### Modo CLI (`--version`, `--json`, `--cbom`, `--fail-on` y `probe`)
 
-Desde terminal (en macOS usando `./dist/pqc-monitor.app/Contents/MacOS/pqc-monitor`):
+Desde terminal (compilando el CLI o usando el binario dentro del bundle):
 
 ```bash
-./dist/pqc-monitor.app/Contents/MacOS/pqc-monitor --version
-./dist/pqc-monitor.app/Contents/MacOS/pqc-monitor --json --no-ssh --no-private
-./dist/pqc-monitor.app/Contents/MacOS/pqc-monitor probe cloudflare.com
-./dist/pqc-monitor.app/Contents/MacOS/pqc-monitor probe --json cloudflare.com
+go run ./cmd/pqc-monitor --version
+go run ./cmd/pqc-monitor --json --no-ssh --no-private
+go run ./cmd/pqc-monitor --cbom --no-ssh --no-private > inventario.cdx.json
+go run ./cmd/pqc-monitor probe cloudflare.com
+go run ./cmd/pqc-monitor probe --quic cloudflare.com
+go run ./cmd/pqc-monitor probe --json --quic cloudflare.com
 ```
 
 ### Modo servidor web local opcional (`--web`)
@@ -96,10 +99,10 @@ Desde terminal (en macOS usando `./dist/pqc-monitor.app/Contents/MacOS/pqc-monit
 Si quieres usar la interfaz desde el navegador o en un entorno sin entorno gráfico:
 
 ```bash
-./dist/pqc-monitor.app/Contents/MacOS/pqc-monitor --web --no-browser --port 8080
+go run ./cmd/pqc-monitor --web --no-browser --port 8080
 ```
 
-En modo `--web` el servidor escucha exclusivamente en `127.0.0.1` y protege toda la API con token aleatorio de 128 bits (`HttpOnly`/`SameSite=Strict`), validación de `Host`, `Origin` y `Content-Security-Policy: default-src 'self'`.
+En modo `--web` el servidor escucha exclusivamente en `127.0.0.1` y protege toda la API (`/api/snapshot`, `/api/events`, `/api/probe`, `/api/capture`, `/api/export`) con token aleatorio de 128 bits (`HttpOnly`/`SameSite=Strict`), validación de `Host`, `Origin` y `Content-Security-Policy: default-src 'self'`.
 
 ### Referencia de flags
 
@@ -108,13 +111,81 @@ En modo `--web` el servidor escucha exclusivamente en `127.0.0.1` y protege toda
 | `--web` | `false` | Levanta el servidor HTTP local en `127.0.0.1` en lugar de abrir la ventana de escritorio. |
 | `--port <N>` | `0` (aleatorio) | Puerto TCP local en `127.0.0.1` para modo `--web` (`0` elige un puerto libre). |
 | `--no-browser` | `false` | No abre automáticamente el navegador en modo `--web`. |
-| `--interval <duración>` | `2s` | Intervalo de lectura de conexiones TCP (p. ej. `5s`). |
+| `--interval <duración>` | `2s` | Intervalo de lectura de conexiones TCP y QUIC (p. ej. `5s`). |
 | `--no-private` | `false` | Excluye del sondeo redes privadas (RFC 1918 y ULA IPv6). |
 | `--no-ssh` | `false` | Desactiva el sondeo de destinos SSH (quedan como `excluido`). |
 | `--exclude <lista>` | `""` | Hosts, IPs o rangos CIDR separados por comas a excluir del sondeo (p. ej. `10.0.0.0/8,corp.internal`). |
 | `--apps-db <ruta>` | `""` | Archivo `apps.json` adicional cuyas entradas tienen prioridad sobre las embebidas. |
-| `--json` | `false` | Emite un snapshot completo en JSON por `stdout` y termina sin abrir ventana. |
+| `--capture` | `false` | Activa la captura pasiva opcional de metadatos de handshake (solo en memoria, sin elevación). |
+| `--quic-ports <lista>` | `443` | Puertos UDP separados por comas a descubrir y sondear como QUIC (p. ej. `443,8443`). |
+| `--json` | `false` | Emite un snapshot completo en JSON por `stdout` y termina sin abrir ventana. Excluyente con `--cbom`. |
+| `--cbom` | `false` | Emite un inventario criptográfico **CycloneDX 1.6 CBOM** por `stdout` y termina sin abrir ventana. Excluyente con `--json`. |
+| `--duration <duración>` | `0s` | Periodo de observación antes de emitir `--json` o `--cbom` (p. ej. `60s`), manteniendo `--capture` activa. |
+| `--fail-on <veredictos>` | `""` | Lista de veredictos separados por comas que hacen terminar el proceso con código **3** tras emitir la salida completa. |
 | `--version` | `false` | Imprime versión, commit y versión de Go y termina. |
+
+**Subcomando `probe`:**
+
+```bash
+pqc-monitor probe [--quic] [--json] [--fail-on VEREDICTOS] HOST[:PORT] [HOST[:PORT]...]
+```
+
+Sondea uno o varios hosts en paralelo (por TLS/SSH o por QUIC v1 si se indica `--quic`). Calcula el veredicto con cliente `desconocido` y termina con código **3** si alguno coincide con `--fail-on`.
+
+## Exportación CBOM CycloneDX 1.6
+
+`pqc-monitor` genera un **Cryptographic Bill of Materials (CBOM)** conforme a **CycloneDX 1.6** (`.cdx.json`) con:
+
+- `metadata` (herramienta, versión, marca de tiempo y equipo local);
+- componentes `application` por cada app (sin PIDs);
+- activos `cryptographic-asset` de tipo `algorithm` (primitiva `kem`/`key-agree`/`signature` y `nistQuantumSecurityLevel`: 0 clásico, 3 ML-KEM-768, 5 ML-KEM-1024; `sntrup761` omite el nivel y marca `pqc-monitor:pqc=true`), `protocol` (QUIC representado como `tls` 1.3 con `pqc-monitor:transport=quic`, veredicto y evidencia) y `certificate`;
+- grafo `dependencies` determinista y sin `bom-ref` duplicados.
+
+Disponible desde el botón **CBOM** en la GUI, en `/api/export?format=cbom` en modo `--web`, y por `stdout` con `--cbom`.
+
+## Uso en CI (`--fail-on`)
+
+Ejemplo de workflow de GitHub Actions para auditar endpoints propios (TLS, QUIC y SSH) y fallar el *pipeline* (código de salida **3**) si alguno queda en `sin-pqc-proveedor`, `legacy` o `sin-cifrar`:
+
+```yaml
+name: PQC Endpoints Check
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+jobs:
+  pqc-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Auditar servidores TLS y SSH
+        run: |
+          go run ./cmd/pqc-monitor probe \
+            --fail-on sin-pqc-proveedor,legacy,sin-cifrar \
+            api.example.com git.example.com:22
+      - name: Auditar endpoint QUIC/HTTP3
+        run: |
+          go run ./cmd/pqc-monitor probe --quic \
+            --fail-on sin-pqc-proveedor,legacy \
+            cloudflare.com
+```
+
+## Permisos de captura pasiva por sistema operativo
+
+La captura pasiva está **desactivada por defecto** y `pqc-monitor` **nunca pide elevación de privilegios ni instala drivers**. Si el usuario ya tiene permiso de captura en el sistema operativo, puede activarla con `--capture` o desde el botón superior de la GUI (que solicita confirmación la primera vez en cada sesión):
+
+- **macOS (`access_bpf`):** añade tu usuario al grupo dueño de `/dev/bpf*` (instalando *ChmodBPF* de Wireshark o ejecutando `sudo dseditgroup -o edit -a $USER -t user access_bpf`) y reinicia la sesión.
+- **Linux (`cap_net_raw`):** concede la capacidad únicamente al binario con:
+  ```bash
+  sudo setcap cap_net_raw+ep $(which pqc-monitor)
+  ```
+- **Windows (Npcap):** instala [Npcap](https://npcap.com) dejando **desmarcada** la opción *"Restrict Npcap driver's access to Administrators only"*.
+
+Si activas `--capture` sin estos permisos, la herramienta informa el motivo por `stderr` (o en la GUI con las instrucciones del SO), marca `capture.state = "no-disponible"` y continúa funcionando en modo estimado.
 
 ## Nota sobre sondeos SSH (`[preauth]`)
 
@@ -125,14 +196,14 @@ Cuando una aplicación mantiene una conexión SSH abierta hacia el puerto `22`, 
 
 ## Limitaciones
 
-`pqc-monitor` prioriza ser transparente, sin privilegios y sin interceptar tráfico:
+`pqc-monitor` prioriza ser transparente, sin elevación de privilegios y sin interceptar tráfico de aplicación:
 
-- **Capacidad medida vs. negociación observada:** la herramienta **no captura paquetes ni observa la negociación real** de las aplicaciones. Mide la capacidad del servidor mediante un sondeo independiente y estima la capacidad del cliente. Por ello, el veredicto `protegida` representa siempre **protección probable**, no confirmada, y no detecta ataques de *downgrade* en curso.
-- **Sin soporte de QUIC / HTTP/3 (UDP):** solo se enumeran conexiones TCP. El tráfico de navegadores que negocian HTTP/3 sobre QUIC hacia servicios como Google o Cloudflare no aparece en el inventario.
+- **Negociación observada solo con captura:** por defecto (sin `--capture`), todos los veredictos tienen evidencia `estimada` (el veredicto `protegida` es **probable**, no confirmado) y no se detectan *downgrades*. La negociación real (`observada` / **Protegida (confirmada)**) y el veredicto `posible-downgrade` requieren activar la captura pasiva opcional.
+- **QUIC en Windows solo con captura:** en macOS y Linux los sockets UDP conectados hacia puertos QUIC se descubren sin captura. En Windows la tabla UDP del sistema operativo no expone la dirección remota, por lo que las conexiones QUIC solo aparecen cuando la captura pasiva está activa con Npcap.
+- **Sin descifrado de datos de aplicación ni escritura en disco:** incluso con captura activa, solo se leen metadatos de handshake (`ClientHello`/`ServerHello`, `KEXINIT` y QUIC `Initial`) en búferes de memoria acotados (16 KiB por dirección, 10 s de expiración).
 - **Sin privilegios de administrador:** los procesos protegidos o pertenecientes a otros usuarios del sistema no siempre exponen su nombre o ruta de ejecutable; sus conexiones se conservan en el inventario etiquetadas como `"sin acceso"`.
-- **Nombres de host aproximados en macOS y Linux:** sin caché DNS accesible sin privilegios, los nombres se resuelven mediante PTR validado o certificado (confianza aproximada, marcados con `≈`). Destinos detrás de CDN que rechazan sondeos sin SNI pueden quedar como `desconocido` y se pueden comprobar manualmente indicando el hostname.
-- **Conexiones muy breves:** al basarse en lectura periódica (*polling*), las conexiones que abren y cierran entre dos lecturas pueden no observarse.
-- **Bibliotecas TLS enlazadas dinámicamente:** la capacidad de clientes que dependen de OpenSSL, Schannel o SecureTransport sin entrada en la base de conocimiento aparece como `desconocido`.
+- **Nombres de host aproximados:** sin captura pasiva (en macOS y Linux), los nombres se resuelven mediante PTR validado o certificado (confianza aproximada, marcados con `≈`). Con captura activa, el SNI observado tiene confianza `alta` (si el cliente usa ECH, el SNI externo se marca como frontal ECH).
+- **Bibliotecas TLS enlazadas dinámicamente:** sin captura activa, la capacidad de clientes que dependen de OpenSSL, Schannel o SecureTransport sin entrada en la base de conocimiento aparece como `desconocido`. Con captura activa, la capacidad real se observa directamente en sus handshakes.
 
 ## Contribuir a la base de conocimiento (`data/apps.json`)
 

@@ -14,6 +14,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"pqc-monitor/internal/capture"
 	"pqc-monitor/internal/clientcap"
 	"pqc-monitor/internal/model"
 	"pqc-monitor/internal/names"
@@ -53,9 +54,26 @@ func newTestDesktopApp(t *testing.T) *DesktopApp {
 				SSHKEXAlgorithms: []string{"mlkem768x25519-sha256"},
 			}
 		},
+		QUICProbe: func(_ context.Context, host string, port uint16, sni string) model.ProbeResult {
+			return model.ProbeResult{
+				Host:        host,
+				Port:        port,
+				Transport:   model.TransportQUIC,
+				Protocol:    "tls",
+				SNI:         sni,
+				ServerState: model.ServerStatePQC,
+				CurveID:     model.CurveX25519MLKEM768,
+				CurveName:   "X25519MLKEM768",
+			}
+		},
 	})
 	detector := clientcap.NewDetector()
-	coord := newCoordinator(poller, resolver, sched, detector, st)
+	capMgr := capture.NewManager(capture.ManagerConfig{
+		SourceFactory: func(_ capture.ManagerConfig) ([]capture.Source, error) {
+			return nil, &capture.UnavailableError{Reason: "test sin permiso", Instructions: "setcap"}
+		},
+	})
+	coord := newCoordinator(poller, resolver, sched, detector, st).withCapture(capMgr)
 	return &DesktopApp{
 		st:    st,
 		coord: coord,
@@ -167,6 +185,25 @@ func TestDesktopAppProbeHost(t *testing.T) {
 	if res.Protocol != "ssh" || res.Port != 22 || res.ServerState != model.ServerStatePQC {
 		t.Errorf("unexpected SSH ProbeResult: %+v", res)
 	}
+
+	// Valid QUIC target.
+	res, err = app.ProbeHostWithTransport("cloudflare.com", model.TransportQUIC)
+	if err != nil {
+		t.Fatalf("ProbeHostWithTransport QUIC failed: %v", err)
+	}
+	if res.Transport != model.TransportQUIC || res.CurveName != "X25519MLKEM768" {
+		t.Errorf("unexpected QUIC ProbeResult: %+v", res)
+	}
+
+	// SetCapture returns no-disponible from test factory and emits capture-status.
+	stCap, err := app.SetCapture(true)
+	if err != nil || stCap.State != model.CaptureStateNoDisponible {
+		t.Errorf("SetCapture(true) = (%+v, %v), want no-disponible", stCap, err)
+	}
+	stOff, err := app.SetCapture(false)
+	if err != nil || stOff.State != model.CaptureStateDesactivada {
+		t.Errorf("SetCapture(false) = (%+v, %v), want desactivada", stOff, err)
+	}
 }
 
 func TestDesktopAppSaveExport(t *testing.T) {
@@ -231,6 +268,7 @@ func TestDesktopAppSaveExport(t *testing.T) {
 		{"json", "out.json", "pqc-monitor-report.json", `"connections"`},
 		{"csv", "out.csv", "pqc-monitor-connections.csv", "app,pid,destino,protocolo"},
 		{"markdown", "out.md", "pqc-monitor-report.md", "# Reporte pqc-monitor"},
+		{"cbom", "out.cdx.json", "pqc-monitor-cbom.cdx.json", `"bomFormat": "CycloneDX"`},
 	}
 
 	for _, tc := range cases {
