@@ -4,6 +4,22 @@ on:
   push:
     tags:
       - "v*"
+  # Manual dry run: builds and packages every platform without publishing a release.
+  # Download the packages from the run's artifacts to test them.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to embed in the test build (numeric, without the leading v)"
+        required: true
+        default: "0.0.1"
+      sign:
+        description: "Also submit the Windows binary to SignPath (needs SignPath configured)"
+        type: boolean
+        default: false
+
+env:
+  # Tag name for releases (vX.Y.Z); v<input> for manual dry runs.
+  RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
 
 permissions:
   contents: write
@@ -48,7 +64,7 @@ jobs:
       - name: Package macOS .app bundle
         if: runner.os == 'macOS'
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ env.RELEASE_VERSION }}
           COMMIT: ${{ github.sha }}
         run: |
           SHORT_COMMIT="${COMMIT:0:7}"
@@ -61,7 +77,7 @@ jobs:
         id: winbuild
         shell: pwsh
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ env.RELEASE_VERSION }}
           COMMIT: ${{ github.sha }}
         run: |
           $ver = $env:VERSION.TrimStart('v')
@@ -86,7 +102,7 @@ jobs:
       # Code signing via SignPath (free certificate from SignPath Foundation for OSS).
       # Runs only once the repository variable SIGNPATH_ORGANIZATION_ID is set; see docs/code-signing.md.
       - name: Upload unsigned Windows binary for SignPath
-        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'push' || inputs.sign)
         id: unsigned
         uses: actions/upload-artifact@v4
         with:
@@ -96,7 +112,7 @@ jobs:
           retention-days: 1
 
       - name: Sign Windows binary with SignPath
-        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'push' || inputs.sign)
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -112,7 +128,7 @@ jobs:
             version: ${{ toJSON(steps.winbuild.outputs.product_version) }}
 
       - name: Verify Authenticode signature
-        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'push' || inputs.sign)
         shell: pwsh
         run: |
           $signedExe = Get-ChildItem -Path signed -Recurse -Filter pqc-monitor.exe | Select-Object -First 1
@@ -126,7 +142,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ env.RELEASE_VERSION }}
         run: |
           Copy-Item LICENSE, README.md dist/
           Compress-Archive -Path dist/pqc-monitor.exe, dist/LICENSE, dist/README.md -DestinationPath "release-assets/pqc-monitor_${env:VERSION}_windows_${{ matrix.arch }}.zip"
@@ -134,7 +150,7 @@ jobs:
       - name: Package Linux desktop binary
         if: runner.os == 'Linux'
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ env.RELEASE_VERSION }}
           COMMIT: ${{ github.sha }}
         run: |
           VER="${VERSION#v}"
@@ -154,6 +170,8 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
+    # Manual dry runs never publish.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

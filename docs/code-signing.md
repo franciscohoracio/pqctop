@@ -39,6 +39,10 @@ En el job de Windows:
 
 4. Publicar un tag nuevo (`vX.Y.Z`). El job de Windows quedará esperando a que un aprobador apruebe la petición en SignPath; el enlace aparece en el log del paso «Sign Windows binary with SignPath».
 
+## Probar sin publicar una release
+
+En **Actions → Release → Run workflow** puedes lanzar el workflow a mano: compila y empaqueta todas las plataformas con la versión que indiques, pero no publica ninguna release. Los paquetes quedan como artefactos de la ejecución (`asset-windows-amd64`, etc.). Marca **sign** para enviar también el `.exe` a SignPath (por ejemplo, con una política de firma de prueba en `SIGNPATH_SIGNING_POLICY_SLUG`).
+
 ## Comprobar un `.exe` firmado
 
 ```powershell
