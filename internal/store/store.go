@@ -47,11 +47,15 @@ type Store struct {
 	observedSNIByIP     map[string]string
 	captureStatus       model.CaptureStatus
 	captureStatusGetter func() model.CaptureStatus
+	// captureHistory records the session's capture periods for export provenance;
+	// captureClosedActive accumulates closed periods even after old ones are trimmed.
+	captureHistory      model.CaptureHistory
+	captureClosedActive time.Duration
 	subscribers         map[int]chan model.Snapshot
-	nextSubID      int
-	timer          *time.Timer
-	dirty          bool
-	closed         bool
+	nextSubID           int
+	timer               *time.Timer
+	dirty               bool
+	closed              bool
 }
 
 // Option configures a Store.
@@ -131,7 +135,66 @@ func (s *Store) SetCaptureStatus(st model.CaptureStatus) {
 		st.State = model.CaptureStateDesactivada
 	}
 	s.captureStatus = st
+	s.recordCaptureTransitionLocked(st)
 	s.scheduleNotifyLocked()
+}
+
+// recordCaptureTransitionLocked keeps the session capture history (design D1): entering
+// "activa" opens a period, leaving it closes the period, and "no-disponible" keeps its
+// reason. Repeated "activa" updates (metrics, CPU warning) only refresh the interfaces.
+func (s *Store) recordCaptureTransitionLocked(st model.CaptureStatus) {
+	h := &s.captureHistory
+	var open *model.CapturePeriod
+	if n := len(h.Periods); n > 0 && h.Periods[n-1].End == nil {
+		open = &h.Periods[n-1]
+	}
+	now := s.now().UTC()
+
+	if st.State == model.CaptureStateActiva {
+		h.EverActive = true
+		if open != nil {
+			if len(st.Interfaces) > 0 {
+				open.Interfaces = append([]string(nil), st.Interfaces...)
+			}
+			return
+		}
+		h.Periods = append(h.Periods, model.CapturePeriod{
+			Start:      now,
+			Interfaces: append([]string(nil), st.Interfaces...),
+		})
+		if over := len(h.Periods) - model.MaxCapturePeriods; over > 0 {
+			h.Periods = append([]model.CapturePeriod(nil), h.Periods[over:]...)
+		}
+		return
+	}
+
+	if open != nil {
+		end := now
+		open.End = &end
+		if d := end.Sub(open.Start); d > 0 {
+			s.captureClosedActive += d
+		}
+	}
+	if st.State == model.CaptureStateNoDisponible && st.Reason != "" {
+		h.LastUnavailableReason = st.Reason
+	}
+}
+
+func (s *Store) captureHistoryCopyLocked() model.CaptureHistory {
+	h := s.captureHistory
+	if len(h.Periods) > 0 {
+		h.Periods = make([]model.CapturePeriod, len(s.captureHistory.Periods))
+		for i, p := range s.captureHistory.Periods {
+			cp := p
+			if p.End != nil {
+				end := *p.End
+				cp.End = &end
+			}
+			cp.Interfaces = append([]string(nil), p.Interfaces...)
+			h.Periods[i] = cp
+		}
+	}
+	return h
 }
 
 // SetCaptureStatusProvider registers a live status getter used when constructing snapshots
@@ -662,9 +725,11 @@ func (s *Store) snapshotLocked() model.Snapshot {
 	}
 
 	apps := model.AggregateApps(conns)
+	generatedAt := s.now().UTC()
 	return model.Snapshot{
-		GeneratedAt: s.now().UTC(),
+		GeneratedAt: generatedAt,
 		Capture:     capCopy,
+		Provenance:  model.ComputeProvenance(conns, s.captureHistoryCopyLocked(), s.captureClosedActive, generatedAt),
 		Summary:     model.ComputeSummary(apps, conns),
 		Apps:        apps,
 		Connections: conns,

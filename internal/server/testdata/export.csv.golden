@@ -1,3 +1,4 @@
-app,pid,destino,protocolo,kex_o_grupo,certificado,estado_servidor,capacidad_cliente,veredicto,transporte,evidencia
-LegacyApp,2002,insecure.example:80,plaintext,,,texto-claro,desconocido,sin-cifrar,tcp,estimada
-Google Chrome,1001,cloudflare.com:443,tls,X25519MLKEM768,ECDSA 256 (válido),pqc,soporta (131.0.6778.85),protegida,tcp,estimada
+app,pid,destino,protocolo,kex_o_grupo,certificado,estado_servidor,capacidad_cliente,veredicto,transporte,evidencia,fuente_cliente,confianza_cliente,sondeado_en,observado_en
+LegacyApp,2002,insecure.example:80,plaintext,,,texto-claro,desconocido,sin-cifrar,tcp,estimada,sin datos,,,
+Google Chrome,1001,cloudflare.com:443,tls,X25519MLKEM768,ECDSA 256 (válido),pqc,soporta (131.0.6778.85),protegida,tcp,estimada,https://chromestatus.com/feature/5257822742249472,alta,2026-12-12T12:00:00Z,
+'@evil,3003,"'=HYPERLINK(""evil.example"",""x""):443",,,,,desconocido,indeterminado,tcp,estimada,sin datos,,,

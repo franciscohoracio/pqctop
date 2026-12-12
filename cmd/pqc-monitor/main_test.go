@@ -580,6 +580,14 @@ func TestParseFlagsCaptureQUICCBOMFailOnDuration(t *testing.T) {
 		t.Errorf("--json --cbom: code=%d stderr=%q", code, errBuf.String())
 	}
 
+	// --anonymize without --cbom -> error naming the restriction.
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"--json", "--anonymize"}, &out, &errBuf)
+	if code == 0 || code == exitCodeFailOn || !strings.Contains(errBuf.String(), "--anonymize solo aplica a --cbom") {
+		t.Errorf("--json --anonymize: code=%d stderr=%q", code, errBuf.String())
+	}
+
 	// Invalid --fail-on verdict -> exit code != 0 and != 3, identifies invalid token.
 	out.Reset()
 	errBuf.Reset()
@@ -698,6 +706,20 @@ func TestRunSnapshotFailOnCBOMDurationAndCaptureUnavailable(t *testing.T) {
 	if !strings.Contains(stdout.String(), `"bomFormat": "CycloneDX"`) || !strings.Contains(stdout.String(), `"specVersion": "1.6"`) {
 		t.Errorf("--cbom output not CycloneDX 1.6:\n%s", stdout.String())
 	}
+
+	// 4. --cbom --anonymize hides the host name and flags the document as anonymized.
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"--cbom", "--anonymize"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("--cbom --anonymize exit code = %d, want 0 (stderr=%s)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"name": "equipo-anonimo"`) || !strings.Contains(stdout.String(), `"pqc-monitor:anonymized"`) {
+		t.Errorf("--cbom --anonymize output not anonymized:\n%s", stdout.String())
+	}
+	if h, err := os.Hostname(); err == nil && len(h) > 3 && strings.Contains(stdout.String(), h) {
+		t.Errorf("--cbom --anonymize leaks host name %q", h)
+	}
 }
 
 func TestRunProbeCmdMultiHostQUICAndFailOnCI(t *testing.T) {
@@ -772,4 +794,3 @@ func TestRunProbeCmdMultiHostQUICAndFailOnCI(t *testing.T) {
 		t.Errorf("invalid --fail-on in probe exit code = %d, want 2", code)
 	}
 }
-

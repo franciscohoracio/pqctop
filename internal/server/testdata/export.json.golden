@@ -3,17 +3,35 @@
   "capture": {
     "state": "desactivada"
   },
+  "provenance": {
+    "capture": {
+      "ever_active": false,
+      "active_seconds": 0
+    },
+    "evidence": {
+      "observed": 0,
+      "estimated": 3
+    },
+    "probes": {
+      "probed": 1,
+      "by_port": 1,
+      "not_audited": 0,
+      "error": 0,
+      "pending": 1,
+      "oldest_probe_at": "2026-12-12T12:00:00Z"
+    }
+  },
   "summary": {
-    "apps_seen": 2,
-    "total_connections": 2,
+    "apps_seen": 3,
+    "total_connections": 3,
     "protected_connections": 1,
     "confirmed_protected_connections": 0,
-    "protected_percent": 50,
+    "protected_percent": 33.333333333333336,
     "apps_to_update": 0,
     "destinations_without_pqc": 1,
     "possible_downgrade_connections": 0,
-    "indeterminate_connections": 0,
-    "coverage_percent": 100
+    "indeterminate_connections": 1,
+    "coverage_percent": 66.66666666666667
   },
   "apps": [
     {
@@ -51,6 +69,21 @@
         "protegida": 1
       },
       "action": "Protección probable contra harvest now, decrypt later (no se observa la negociación real)."
+    },
+    {
+      "app_name": "@evil",
+      "executable": "/opt/evil/bin/evil",
+      "client": {
+        "protocol": "tls",
+        "support": "desconocido",
+        "source": "sin datos"
+      },
+      "destination_count": 1,
+      "worst_verdict": "indeterminado",
+      "verdict_counts": {
+        "indeterminado": 1
+      },
+      "action": "Estado indeterminado (sondeo pendiente)."
     }
   ],
   "connections": [
@@ -136,6 +169,28 @@
       "verdict": "protegida",
       "verdict_label": "Protegida (probable)",
       "action": "Protección probable contra harvest now, decrypt later (no se observa la negociación real)."
+    },
+    {
+      "pid": 3003,
+      "app_name": "@evil",
+      "executable": "/opt/evil/bin/evil",
+      "transport": "tcp",
+      "remote_ip": "203.0.113.9",
+      "remote_port": 443,
+      "hostname": "=HYPERLINK(\"evil.example\",\"x\")",
+      "active": true,
+      "first_seen": "2026-12-12T12:00:00Z",
+      "last_seen": "2026-12-12T12:00:00Z",
+      "client": {
+        "protocol": "tls",
+        "support": "desconocido",
+        "source": "sin datos"
+      },
+      "evidence": "estimada",
+      "verdict": "indeterminado",
+      "verdict_label": "Indeterminado",
+      "verdict_reason": "sondeo pendiente",
+      "action": "Estado indeterminado (sondeo pendiente)."
     }
   ]
 }

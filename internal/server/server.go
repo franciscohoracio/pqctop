@@ -184,13 +184,18 @@ func NewHandler(cfg Config) http.Handler {
 			_, _ = w.Write(data)
 
 		case "cbom", "cdx", "cyclonedx":
-			data, err := ExportCBOMWithOptions(snap, CBOMOptions{ToolVersion: cfg.ToolVersion})
+			anon := isTruthy(r.URL.Query().Get("anonymize"))
+			data, err := ExportCBOMWithOptions(snap, CBOMOptions{ToolVersion: cfg.ToolVersion, Anonymize: anon})
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			filename := "pqc-monitor-cbom.cdx.json"
+			if anon {
+				filename = "pqc-monitor-cbom-anonimo.cdx.json"
+			}
 			w.Header().Set("Content-Type", "application/vnd.cyclonedx+json; charset=utf-8")
-			w.Header().Set("Content-Disposition", `attachment; filename="pqc-monitor-cbom.cdx.json"`)
+			w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 			_, _ = w.Write(data)
 
 		default:
@@ -218,4 +223,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(v)
+}
+
+// isTruthy interprets a query-string flag such as anonymize=1.
+func isTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "si", "sí":
+		return true
+	}
+	return false
 }

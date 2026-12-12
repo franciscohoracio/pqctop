@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -393,6 +394,29 @@ func TestAPICaptureTokenProtectedAndManualQUICAndCBOMExport(t *testing.T) {
 	}
 	if !strings.Contains(recCBOM.Body.String(), `"specVersion": "1.6"`) {
 		t.Errorf("CBOM response missing specVersion 1.6")
+	}
+	if strings.Contains(recCBOM.Body.String(), "pqc-monitor:anonymized") {
+		t.Errorf("plain CBOM must not be flagged as anonymized")
+	}
+
+	// 5. GET /api/export?format=cbom&anonymize=1 returns the anonymized CBOM.
+	reqAnon := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/export?format=cbom&anonymize=1", nil)
+	reqAnon.Host = "127.0.0.1:8080"
+	reqAnon.Header.Set("X-PQC-Token", tok)
+	recAnon := httptest.NewRecorder()
+	h.ServeHTTP(recAnon, reqAnon)
+	if recAnon.Code != http.StatusOK {
+		t.Fatalf("GET /api/export?format=cbom&anonymize=1 status=%d, want 200", recAnon.Code)
+	}
+	if cd := recAnon.Header().Get("Content-Disposition"); !strings.Contains(cd, ".cdx.json") {
+		t.Errorf("expected .cdx.json Content-Disposition, got %q", cd)
+	}
+	body := recAnon.Body.String()
+	if !strings.Contains(body, `"name": "equipo-anonimo"`) || !strings.Contains(body, `"pqc-monitor:anonymized"`) {
+		t.Errorf("anonymized CBOM response not anonymized:\n%s", body)
+	}
+	if h, err := os.Hostname(); err == nil && len(h) > 3 && strings.Contains(body, h) {
+		t.Errorf("anonymized CBOM response leaks host name %q", h)
 	}
 }
 

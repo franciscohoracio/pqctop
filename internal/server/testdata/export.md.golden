@@ -2,21 +2,32 @@
 
 Generado: 2026-12-12T12:00:00Z
 
+> **Procedencia:** la captura pasiva no se activó en esta sesión; los veredictos de las 3 conexiones son estimados por sondeo del servidor y estimación del cliente. Destinos: 1 sondeados, 0 con error, 0 no auditados, 1 clasificados por puerto y 1 pendientes. Sondeo más antiguo: 2026-12-12T12:00:00Z.
+
 ## Resumen
 
-- **Apps vistas:** 2
-- **Conexiones protegidas:** 50.0% (1/2; 0 confirmadas)
+- **Apps vistas:** 3
+- **Conexiones protegidas:** 33.3% (1/3; 0 confirmadas)
 - **Apps por actualizar:** 0
 - **Destinos sin PQC:** 1
 - **Posibles downgrades:** 0
-- **Cobertura:** 100.0%
+- **Cobertura:** 66.7%
 
 ## Aplicaciones por riesgo
 
 | Aplicación | Versión | Capacidad cliente | Destinos | Peor veredicto | Acción recomendada |
 | :--- | :--- | :--- | ---: | :--- | :--- |
 | LegacyApp | — | desconocido | 1 | Sin cifrar | Conexión en texto claro sin cifrado; migra a un protocolo cifrado si está disponible. |
-| Google Chrome | 131.0.6778.85 | soporta | 1 | Protegida (probable) | Protección probable contra harvest now, decrypt later (no se observa la negociación real). |
+| Google Chrome | 131.0.6778.85 | soporta | 1 | Protegida \(probable\) | Protección probable contra harvest now, decrypt later \(no se observa la negociación real\). |
+| @evil | — | desconocido | 1 | Indeterminado | Estado indeterminado \(sondeo pendiente\). |
+
+## Destinos
+
+| Aplicación | Destino | Transporte | Protocolo | Grupo / KEX | Evidencia | Veredicto |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| LegacyApp | insecure.example:80 | tcp | plaintext | — | estimada | Sin cifrar |
+| Google Chrome | cloudflare.com:443 | tcp | tls | X25519MLKEM768 | estimada | Protegida \(probable\) |
+| @evil | =HYPERLINK\("evil.example","x"\):443 | tcp | — | — | estimada | Indeterminado |
 
 ## Limitaciones
 

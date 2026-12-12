@@ -14,6 +14,24 @@ Aplicación de escritorio open source (Apache-2.0) multiplataforma (**macOS, Win
 - Combina ambos lados en un veredicto accionable con evidencia (`protegida`, `posible-downgrade`, `actualiza-app`, `servidor-listo`, `sin-pqc-proveedor`, `legacy`, `sin-cifrar` o `indeterminado`), con exportación nativa a **JSON**, **CSV**, **Markdown** y **CBOM CycloneDX 1.6 (`.cdx.json`)**, modo servidor web opcional (`--web`) y CLI para CI (`--json`, `--cbom`, `--fail-on`, `--duration`, `probe`).
 - Funciona completamente en local: sin telemetría, sin MITM y sin guardar paquetes en disco.
 
+## Capturas
+
+**Detalle de una aplicación:** ruta del ejecutable, fuente de la capacidad del cliente y cada destino con transporte, protocolo, grupo/KEX, evidencia (`estimada`/`observada`) y acción recomendada.
+
+![Panel de detalle de una aplicación con sus destinos](docs/screenshots/gui-app-detail.png)
+
+**Conexiones:** una fila por conexión con transporte (TCP/QUIC), protocolo, grupo KEX negociado, certificado o banner, estado del servidor y del cliente, veredicto y filtros rápidos (sin PQC, protegidas, actualiza la app, posible downgrade).
+
+![Vista de conexiones con transporte, KEX y veredicto](docs/screenshots/gui-connections.png)
+
+**Probar host:** sondeo bajo demanda de cualquier `host[:puerto]` por TLS, SSH o QUIC, con historial de la sesión.
+
+![Prueba manual de cloudflare.com negociando X25519MLKEM768](docs/screenshots/gui-probe.png)
+
+**Activar captura pasiva:** diagnóstico de requisitos de solo lectura (sin pedir privilegios) y explicación de qué metadatos se leen antes de pedir tu consentimiento. Si falta algo (por ejemplo Npcap en Windows o el grupo `access_bpf` en macOS), muestra los pasos para habilitarlo.
+
+![Diagnóstico previo a la captura pasiva en macOS](docs/screenshots/gui-capture-preflight.png)
+
 ## Instalación
 
 ### Desde Releases (paquetes precompilados)
@@ -123,6 +141,7 @@ En modo `--web` el servidor escucha exclusivamente en `127.0.0.1` y protege toda
 | `--quic-ports <lista>` | `443` | Puertos UDP separados por comas a descubrir y sondear como QUIC (p. ej. `443,8443`). |
 | `--json` | `false` | Emite un snapshot completo en JSON por `stdout` y termina sin abrir ventana. Excluyente con `--cbom`. |
 | `--cbom` | `false` | Emite un inventario criptográfico **CycloneDX 1.6 CBOM** por `stdout` y termina sin abrir ventana. Excluyente con `--json`. |
+| `--anonymize` | `false` | Solo con `--cbom`: sustituye el nombre del equipo por `equipo-anonimo` y el directorio personal de las rutas por `~` para compartir el CBOM fuera de la organización. Sin `--cbom` es un error. |
 | `--duration <duración>` | `0s` | Periodo de observación antes de emitir `--json` o `--cbom` (p. ej. `60s`), manteniendo `--capture` activa. |
 | `--fail-on <veredictos>` | `""` | Lista de veredictos separados por comas que hacen terminar el proceso con código **3** tras emitir la salida completa. |
 | `--version` | `false` | Imprime versión, commit y versión de Go y termina. |
@@ -139,12 +158,25 @@ Sondea uno o varios hosts en paralelo (por TLS/SSH o por QUIC v1 si se indica `-
 
 `pqc-monitor` genera un **Cryptographic Bill of Materials (CBOM)** conforme a **CycloneDX 1.6** (`.cdx.json`) con:
 
-- `metadata` (herramienta, versión, marca de tiempo y equipo local);
+- `metadata` (herramienta, versión, marca de tiempo, equipo local y procedencia de la sesión en `properties`: `pqc-monitor:capture-ever-active`, `pqc-monitor:capture-active-seconds`, `pqc-monitor:connections-observed`/`-estimated` y `pqc-monitor:destinations-probed`/`-by-port`/`-not-audited`/`-error`/`-pending`);
 - componentes `application` por cada app (sin PIDs);
 - activos `cryptographic-asset` de tipo `algorithm` (primitiva `kem`/`key-agree`/`signature` y `nistQuantumSecurityLevel`: 0 clásico, 3 ML-KEM-768, 5 ML-KEM-1024; `sntrup761` omite el nivel y marca `pqc-monitor:pqc=true`), `protocol` (QUIC representado como `tls` 1.3 con `pqc-monitor:transport=quic`, veredicto y evidencia) y `certificate`;
 - grafo `dependencies` determinista y sin `bom-ref` duplicados.
 
 Disponible desde el botón **CBOM** en la GUI, en `/api/export?format=cbom` en modo `--web`, y por `stdout` con `--cbom`.
+
+**CBOM anónimo.** Para compartir el inventario fuera de la organización, el botón **CBOM anónimo**, `/api/export?format=cbom&anonymize=1` o `--cbom --anonymize` sustituyen el nombre del equipo por `equipo-anonimo` y el directorio personal de las rutas (`/Users/<usuario>`, `/home/<usuario>`, `C:\Users\<usuario>`) por `~`, y añaden `pqc-monitor:anonymized=true` en `metadata`. El resto del inventario es idéntico.
+
+## Procedencia y seguridad de las exportaciones
+
+Todas las exportaciones declaran de dónde salen sus datos, independientemente del estado de la captura al exportar:
+
+- **JSON** (`--json` y exportación): bloque `provenance` con los periodos en que la captura pasiva estuvo activa (inicio, fin e interfaces, hasta 50), el total de segundos de captura, las conexiones `observadas` frente a `estimadas` y los destinos por resultado de sondeo (sondeados, por puerto, no auditados, con error y pendientes) con la fecha del sondeo más antiguo. `capture` sigue siendo el estado en vivo.
+- **Markdown**: línea destacada `> **Procedencia:** …` bajo la fecha de generación y una sección **Destinos** con aplicación, destino, transporte, protocolo, grupo o KEX, evidencia y veredicto.
+- **CSV**: columnas `fuente_cliente`, `confianza_cliente`, `sondeado_en` y `observado_en` (RFC 3339 UTC) añadidas al final; las 11 primeras no cambian de nombre ni de posición.
+- **CBOM**: propiedades de procedencia en `metadata` (ver arriba).
+
+Los valores que llegan de la red o del sistema (nombres de host, banners, nombres de app) se tratan como no confiables: las celdas CSV que empiezan por `=`, `+`, `-`, `@`, tabulador o retorno de carro llevan un `'` delante para que las hojas de cálculo no las evalúen, el Markdown escapa la sintaxis de enlaces, imágenes, código y HTML, y los nombres SAN/CN de un certificado solo se usan como nombre de destino si son nombres DNS válidos.
 
 ## Uso en CI (`--fail-on`)
 

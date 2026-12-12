@@ -70,6 +70,8 @@ func TestStaticAssetsEmbeddedAndCSPCompliant(t *testing.T) {
 
 	// Verify app icons, system component grouping, and detail path copy elements exist and stay CSP-compliant.
 	for _, requiredHTML := range []string{
+		`data-export="cbom-anon"`,
+		"CBOM anónimo",
 		"apps-table",
 		"detail-icon",
 		"detail-sys-tag",
@@ -102,6 +104,7 @@ func TestStaticAssetsEmbeddedAndCSPCompliant(t *testing.T) {
 	}
 
 	for _, requiredJS := range []string{
+		"format=cbom&anonymize=1",
 		"makeAppIcon",
 		"Componentes del sistema",
 		"systemAppsCollapsed",
@@ -110,6 +113,9 @@ func TestStaticAssetsEmbeddedAndCSPCompliant(t *testing.T) {
 		"CheckCaptureReadiness",
 		"/api/capture/preflight",
 		"Verificar de nuevo",
+		// Desktop mode opens external links (Npcap download, Help) in the system browser.
+		"runtime.BrowserOpenURL",
+		"openExternalLinksInSystemBrowser",
 	} {
 		if !strings.Contains(js, requiredJS) {
 			t.Errorf("app.js missing required feature marker %q", requiredJS)

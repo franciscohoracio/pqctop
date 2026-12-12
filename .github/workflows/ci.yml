@@ -92,12 +92,13 @@ jobs:
           go-version-file: go.mod
 
       - name: Verify CBOM golden test
-        run: go test -run TestExportCBOMGoldenAndDeterminism ./internal/server
+        run: go test -run 'TestExportCBOMGoldenAndDeterminism|TestExportCBOMAnonymizedGolden' ./internal/server
 
       - name: Download cyclonedx-cli and validate CBOM against CycloneDX 1.6 schema
         run: |
           curl -fsSL -o cyclonedx-cli https://github.com/CycloneDX/cyclonedx-cli/releases/latest/download/cyclonedx-linux-x64
           chmod +x cyclonedx-cli
           ./cyclonedx-cli validate --input-file internal/server/testdata/export.cdx.json.golden --input-format json --input-version v1_6
+          ./cyclonedx-cli validate --input-file internal/server/testdata/export.anon.cdx.json.golden --input-format json --input-version v1_6
 
 

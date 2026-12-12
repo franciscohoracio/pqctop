@@ -313,6 +313,7 @@ func TestDesktopAppSaveExport(t *testing.T) {
 		{"csv", "out.csv", "pqc-monitor-connections.csv", "app,pid,destino,protocolo"},
 		{"markdown", "out.md", "pqc-monitor-report.md", "# Reporte pqc-monitor"},
 		{"cbom", "out.cdx.json", "pqc-monitor-cbom.cdx.json", `"bomFormat": "CycloneDX"`},
+		{"cbom-anon", "anon.cdx.json", "pqc-monitor-cbom-anonimo.cdx.json", `"name": "equipo-anonimo"`},
 	}
 
 	for _, tc := range cases {

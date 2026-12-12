@@ -19,6 +19,19 @@ func TestModelJSONRoundTrip(t *testing.T) {
 			PacketsPerSec: 12.5,
 			Dropped:       0,
 		},
+		Provenance: Provenance{
+			Capture: CaptureHistory{
+				EverActive:    true,
+				ActiveSeconds: 720,
+				Periods: []CapturePeriod{
+					{Start: now.Add(-30 * time.Minute), End: &expiry, Interfaces: []string{"en0"}},
+					{Start: now.Add(-5 * time.Minute), Interfaces: []string{"en0", "utun3"}},
+				},
+				LastUnavailableReason: "sin permiso",
+			},
+			Evidence: EvidenceCounts{Observed: 1, Estimated: 1},
+			Probes:   ProbeCounts{Probed: 1, ByPort: 1, OldestProbeAt: &now},
+		},
 		Summary: Summary{
 			AppsSeen:                      2,
 			TotalConnections:              2,

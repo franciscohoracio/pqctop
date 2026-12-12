@@ -90,6 +90,23 @@ func seedDeterministicStore() *store.Store {
 				Source:   "sin datos",
 			},
 		},
+		{
+			// Hostile names from the network must be neutralized in CSV and Markdown.
+			PID:        3003,
+			AppName:    "@evil",
+			Executable: "/opt/evil/bin/evil",
+			RemoteIP:   "203.0.113.9",
+			RemotePort: 443,
+			Hostname:   `=HYPERLINK("evil.example","x")`,
+			Active:     true,
+			FirstSeen:  fixedNow,
+			LastSeen:   fixedNow,
+			Client: model.ClientCapability{
+				Protocol: "tls",
+				Support:  model.ClientDesconocido,
+				Source:   "sin datos",
+			},
+		},
 	})
 	return st
 }
@@ -244,7 +261,7 @@ func TestExportEdgeCasesCSVAndMarkdown(t *testing.T) {
 	}
 
 	mdStr := string(ExportMarkdown(snap))
-	for _, want := range []string{`GoTool\|v1 line2`, "—", "desconocido (≈)", `Revisar \| acción`} {
+	for _, want := range []string{`GoTool\|v1 line2`, "—", `desconocido \(≈\)`, `Revisar \| acción`} {
 		if !strings.Contains(mdStr, want) {
 			t.Errorf("ExportMarkdown missing %q in:\n%s", want, mdStr)
 		}

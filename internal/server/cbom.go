@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,53 @@ type CBOMOptions struct {
 	Hostname     string
 	SerialNumber string
 	Timestamp    time.Time
+	// Anonymize replaces the host name and the home directory of executable paths so the
+	// CBOM can be shared outside the organization (design D5).
+	Anonymize bool
+}
+
+// AnonymousHostname is the root component name used in anonymized CBOMs.
+const AnonymousHostname = "equipo-anonimo"
+
+// homeDirPattern matches the user home directory prefix on macOS, Linux and Windows.
+var homeDirPattern = regexp.MustCompile(`^(?:/Users/[^/]+|/home/[^/]+|[A-Za-z]:\\Users\\[^\\]+)`)
+
+// anonymizePath replaces a leading user home directory with "~".
+func anonymizePath(p string) string {
+	return homeDirPattern.ReplaceAllString(p, "~")
+}
+
+// anonymizeSnapshot returns a copy of snap whose executable paths have the home directory
+// replaced, so that every value derived from them (properties and bom-refs) is anonymous.
+func anonymizeSnapshot(snap model.Snapshot) model.Snapshot {
+	out := snap
+	out.Apps = make([]model.AppSummary, len(snap.Apps))
+	for i, a := range snap.Apps {
+		a.Executable = anonymizePath(a.Executable)
+		out.Apps[i] = a
+	}
+	out.Connections = make([]model.Connection, len(snap.Connections))
+	for i, c := range snap.Connections {
+		c.Executable = anonymizePath(c.Executable)
+		out.Connections[i] = c
+	}
+	return out
+}
+
+// provenanceProperties renders the session provenance as CycloneDX metadata properties.
+func provenanceProperties(p model.Provenance) []cdxProperty {
+	itoa := func(n int) string { return strconv.Itoa(n) }
+	return []cdxProperty{
+		{Name: "pqc-monitor:capture-ever-active", Value: strconv.FormatBool(p.Capture.EverActive)},
+		{Name: "pqc-monitor:capture-active-seconds", Value: strconv.FormatInt(p.Capture.ActiveSeconds, 10)},
+		{Name: "pqc-monitor:connections-observed", Value: itoa(p.Evidence.Observed)},
+		{Name: "pqc-monitor:connections-estimated", Value: itoa(p.Evidence.Estimated)},
+		{Name: "pqc-monitor:destinations-probed", Value: itoa(p.Probes.Probed)},
+		{Name: "pqc-monitor:destinations-by-port", Value: itoa(p.Probes.ByPort)},
+		{Name: "pqc-monitor:destinations-not-audited", Value: itoa(p.Probes.NotAudited)},
+		{Name: "pqc-monitor:destinations-error", Value: itoa(p.Probes.Error)},
+		{Name: "pqc-monitor:destinations-pending", Value: itoa(p.Probes.Pending)},
+	}
 }
 
 type cdxBOM struct {
@@ -35,9 +83,10 @@ type cdxBOM struct {
 }
 
 type cdxMetadata struct {
-	Timestamp string        `json:"timestamp"`
-	Tools     *cdxTools     `json:"tools,omitempty"`
-	Component *cdxComponent `json:"component,omitempty"`
+	Timestamp  string        `json:"timestamp"`
+	Tools      *cdxTools     `json:"tools,omitempty"`
+	Component  *cdxComponent `json:"component,omitempty"`
+	Properties []cdxProperty `json:"properties,omitempty"`
 }
 
 type cdxTools struct {
@@ -103,6 +152,10 @@ func ExportCBOMWithOptions(snap model.Snapshot, opts CBOMOptions) ([]byte, error
 		toolVer = "dev"
 	}
 	hostName := strings.TrimSpace(opts.Hostname)
+	if opts.Anonymize {
+		hostName = AnonymousHostname
+		snap = anonymizeSnapshot(snap)
+	}
 	if hostName == "" {
 		if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
 			hostName = h
@@ -366,6 +419,11 @@ func ExportCBOMWithOptions(snap model.Snapshot, opts CBOMOptions) ([]byte, error
 		})
 	}
 
+	metaProps := provenanceProperties(snap.Provenance)
+	if opts.Anonymize {
+		metaProps = append(metaProps, cdxProperty{Name: "pqc-monitor:anonymized", Value: "true"})
+	}
+
 	doc := cdxBOM{
 		Schema:       "http://cyclonedx.org/schema/bom-1.6.schema.json",
 		BOMFormat:    "CycloneDX",
@@ -388,6 +446,7 @@ func ExportCBOMWithOptions(snap model.Snapshot, opts CBOMOptions) ([]byte, error
 				BOMRef: "host:local",
 				Name:   hostName,
 			},
+			Properties: metaProps,
 		},
 		Components:   components,
 		Dependencies: dependencies,

@@ -232,7 +232,7 @@ func FromCertificate(cert *model.CertInfo) ResolvedName {
 		return ResolvedName{}
 	}
 	for _, dns := range cert.DNSNames {
-		if h := cleanHostname(dns); h != "" {
+		if h := cleanHostname(dns); IsValidDNSName(h) {
 			return ResolvedName{
 				Hostname:   h,
 				Source:     model.NameSourceCertificado,
@@ -240,7 +240,7 @@ func FromCertificate(cert *model.CertInfo) ResolvedName {
 			}
 		}
 	}
-	if cn := cleanHostname(cert.Subject); cn != "" && !strings.Contains(cn, "=") {
+	if cn := cleanHostname(cert.Subject); IsValidDNSName(cn) {
 		return ResolvedName{
 			Hostname:   cn,
 			Source:     model.NameSourceCertificado,
@@ -248,4 +248,32 @@ func FromCertificate(cert *model.CertInfo) ResolvedName {
 		}
 	}
 	return ResolvedName{}
+}
+
+// IsValidDNSName reports whether h is a syntactically valid DNS host name (RFC 1123):
+// dot-separated labels of 1-63 letters, digits or hyphens, not starting or ending with a
+// hyphen, at most 253 characters, optionally prefixed by a single "*." wildcard. Certificate
+// SAN/CN values are chosen by the remote server, so anything else (e.g. spreadsheet formulas
+// or markup) is rejected before it can become a destination hostname.
+func IsValidDNSName(h string) bool {
+	h = strings.TrimPrefix(h, "*.")
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlnum && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }

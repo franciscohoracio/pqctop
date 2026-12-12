@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -212,5 +213,45 @@ func TestFromCertificate(t *testing.T) {
 	// Distinguished name containing '=' should not be treated as a bare hostname.
 	if gotDN := FromCertificate(&model.CertInfo{Subject: "CN=foo,O=Bar"}); gotDN != (ResolvedName{}) {
 		t.Errorf("FromCertificate DN = %+v, want empty", gotDN)
+	}
+}
+
+func TestFromCertificateSkipsInvalidDNSNames(t *testing.T) {
+	got := FromCertificate(&model.CertInfo{
+		DNSNames: []string{`=HYPERLINK("http://evil.example","x")`, "edge.example.com"},
+	})
+	if got.Hostname != "edge.example.com" || got.Source != model.NameSourceCertificado {
+		t.Fatalf("FromCertificate = %+v, want edge.example.com", got)
+	}
+
+	none := FromCertificate(&model.CertInfo{
+		DNSNames: []string{"[click](http://evil.example)", "-bad.example.com"},
+		Subject:  "<script>",
+	})
+	if none != (ResolvedName{}) {
+		t.Fatalf("FromCertificate with no valid names = %+v, want empty (IP only)", none)
+	}
+}
+
+func TestIsValidDNSName(t *testing.T) {
+	cases := map[string]bool{
+		"example.com":                    true,
+		"*.example.com":                  true,
+		"a-b.c0.example":                 true,
+		"localhost":                      true,
+		"-bad.example.com":               false,
+		"bad-.example.com":               false,
+		"*.*.example.com":                false,
+		"exa mple.com":                   false,
+		"=1+1":                           false,
+		"example..com":                   false,
+		"":                               false,
+		strings.Repeat("a", 64):          false,
+		strings.Repeat("a.", 127) + "aa": false,
+	}
+	for name, want := range cases {
+		if got := IsValidDNSName(name); got != want {
+			t.Errorf("IsValidDNSName(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

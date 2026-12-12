@@ -2,8 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -175,11 +178,33 @@ func sampleCBOMSnapshot() model.Snapshot {
 				CurveName:      "X25519",
 			},
 		},
+		// App installed under the user's home directory: anonymization must hide "ana".
+		{
+			PID:        4004,
+			AppName:    "Tool",
+			Executable: "/Users/ana/Applications/Tool.app/Contents/MacOS/Tool",
+			Transport:  model.TransportTCP,
+			RemoteIP:   "203.0.113.7",
+			RemotePort: 22,
+			Hostname:   "build.example.com",
+			Evidence:   model.EvidenceEstimada,
+			Verdict:    model.VerdictProtegida,
+			Probe: &model.ProbeResult{
+				Host:             "build.example.com",
+				Port:             22,
+				Transport:        model.TransportTCP,
+				Protocol:         "ssh",
+				ServerState:      model.ServerStatePQC,
+				SSHKEXAlgorithms: []string{"mlkem768x25519-sha256"},
+				ProbedAt:         now,
+			},
+		},
 	}
 
 	apps := model.AggregateApps(conns)
 	return model.Snapshot{
 		GeneratedAt: now,
+		Provenance:  model.ComputeProvenance(conns, model.CaptureHistory{}, 0, now),
 		Summary:     model.ComputeSummary(apps, conns),
 		Apps:        apps,
 		Connections: conns,
@@ -280,5 +305,156 @@ func TestExportCBOMGoldenAndDeterminism(t *testing.T) {
 	}
 	if emptyBOM.BOMFormat != "CycloneDX" || emptyBOM.SpecVersion != "1.6" || len(emptyBOM.Components) != 0 {
 		t.Errorf("unexpected empty CBOM: %+v", emptyBOM)
+	}
+}
+
+func TestExportCBOMProvenanceProperties(t *testing.T) {
+	snap := sampleCBOMSnapshot()
+	raw, err := ExportCBOMWithOptions(snap, CBOMOptions{Hostname: "workstation.local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc cdxBOM
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	props := map[string]string{}
+	for _, p := range doc.Metadata.Properties {
+		props[p.Name] = p.Value
+	}
+	want := map[string]string{
+		"pqc-monitor:capture-ever-active":    "false",
+		"pqc-monitor:capture-active-seconds": "0",
+		"pqc-monitor:connections-observed":   strconv.Itoa(snap.Provenance.Evidence.Observed),
+		"pqc-monitor:connections-estimated":  strconv.Itoa(snap.Provenance.Evidence.Estimated),
+		"pqc-monitor:destinations-probed":    strconv.Itoa(snap.Provenance.Probes.Probed),
+		"pqc-monitor:destinations-pending":   strconv.Itoa(snap.Provenance.Probes.Pending),
+	}
+	for k, v := range want {
+		if props[k] != v {
+			t.Errorf("metadata property %s = %q, want %q", k, props[k], v)
+		}
+	}
+	if _, ok := props["pqc-monitor:anonymized"]; ok {
+		t.Errorf("non-anonymized CBOM must not carry pqc-monitor:anonymized")
+	}
+	if !strings.Contains(string(raw), "workstation.local") || !strings.Contains(string(raw), "/Users/ana/Applications/Tool.app") {
+		t.Errorf("non-anonymized CBOM must keep host name and full paths")
+	}
+}
+
+func TestExportCBOMSessionWithoutCaptureCounts(t *testing.T) {
+	var conns []model.Connection
+	for i := 0; i < 10; i++ {
+		conns = append(conns, model.Connection{
+			PID: int32(100 + i), AppName: "app", Executable: "/usr/bin/app",
+			RemoteIP: fmt.Sprintf("192.0.2.%d", i+1), RemotePort: 443, Evidence: model.EvidenceEstimada,
+		})
+	}
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	snap := model.Snapshot{GeneratedAt: now, Connections: conns, Provenance: model.ComputeProvenance(conns, model.CaptureHistory{}, 0, now)}
+	raw, err := ExportCBOMWithOptions(snap, CBOMOptions{Hostname: "h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"name": "pqc-monitor:capture-ever-active",
+        "value": "false"`,
+		`"name": "pqc-monitor:connections-observed",
+        "value": "0"`,
+		`"name": "pqc-monitor:connections-estimated",
+        "value": "10"`,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("CBOM missing %s", want)
+		}
+	}
+}
+
+func TestAnonymizePath(t *testing.T) {
+	cases := map[string]string{
+		"/Users/ana/Applications/Tool.app/Contents/MacOS/Tool":         "~/Applications/Tool.app/Contents/MacOS/Tool",
+		"/home/bob/.local/bin/tool":                                    "~/.local/bin/tool",
+		`C:\Users\Carla\AppData\Local\tool.exe`:                        `~\AppData\Local\tool.exe`,
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/usr/bin/curl":                  "/usr/bin/curl",
+		`C:\Program Files\Tool\tool.exe`: `C:\Program Files\Tool\tool.exe`,
+	}
+	for in, want := range cases {
+		if got := anonymizePath(in); got != want {
+			t.Errorf("anonymizePath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestExportCBOMAnonymizedGolden(t *testing.T) {
+	snap := sampleCBOMSnapshot()
+	plain, err := ExportCBOMWithOptions(snap, CBOMOptions{
+		ToolVersion: "0.2.0", Hostname: "portatil-ana",
+		SerialNumber: "urn:uuid:11111111-2222-4333-8444-555555555555",
+		Timestamp:    time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ExportCBOMWithOptions(snap, CBOMOptions{
+		ToolVersion: "0.2.0", Hostname: "portatil-ana", Anonymize: true,
+		SerialNumber: "urn:uuid:11111111-2222-4333-8444-555555555555",
+		Timestamp:    time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	goldenPath := filepath.Join("testdata", "export.anon.cdx.json.golden")
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(goldenPath, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatalf("reading golden %s: %v", goldenPath, err)
+	}
+	if strings.ReplaceAll(string(got), "\r\n", "\n") != strings.ReplaceAll(string(want), "\r\n", "\n") {
+		t.Errorf("anonymized CBOM golden mismatch:\n%s", got)
+	}
+
+	s := string(got)
+	for _, leak := range []string{"portatil-ana", "/Users/ana", "ana/"} {
+		if strings.Contains(s, leak) {
+			t.Errorf("anonymized CBOM leaks %q", leak)
+		}
+	}
+	if !strings.Contains(s, `"name": "equipo-anonimo"`) || !strings.Contains(s, "~/Applications/Tool.app/Contents/MacOS/Tool") {
+		t.Errorf("anonymized CBOM lacks the anonymous host or the ~ path")
+	}
+	if !strings.Contains(s, `"name": "pqc-monitor:anonymized",
+        "value": "true"`) {
+		t.Errorf("anonymized CBOM lacks pqc-monitor:anonymized=true")
+	}
+
+	// Apart from host, paths, app bom-refs and the anonymized flag, the inventory is identical.
+	var a, b cdxBOM
+	if err := json.Unmarshal(plain, &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(got, &b); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Components) != len(b.Components) || len(a.Dependencies) != len(b.Dependencies) {
+		t.Fatalf("anonymization changed the inventory size: %d/%d components, %d/%d dependencies",
+			len(a.Components), len(b.Components), len(a.Dependencies), len(b.Dependencies))
+	}
+	names := func(d cdxBOM) []string {
+		var out []string
+		for _, c := range d.Components {
+			out = append(out, c.Type+":"+c.Name+":"+c.Version)
+		}
+		sort.Strings(out)
+		return out
+	}
+	if strings.Join(names(a), "|") != strings.Join(names(b), "|") {
+		t.Errorf("anonymization changed component names/versions")
 	}
 }

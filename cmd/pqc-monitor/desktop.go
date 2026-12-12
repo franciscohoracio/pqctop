@@ -166,7 +166,7 @@ func (a *DesktopApp) ProbeHostWithTransport(target string, transport string) (mo
 	return a.sched.ProbeManualWithTransport(ctx, host, port, transport), nil
 }
 
-// SaveExport opens a native "Save As..." dialog and writes the requested export format (json, csv, md, cbom).
+// SaveExport opens a native "Save As..." dialog and writes the requested export format (json, csv, md, cbom, cbom-anon).
 // Returns the chosen file path, or "" if the user cancelled the dialog.
 func (a *DesktopApp) SaveExport(format string) (string, error) {
 	f := strings.ToLower(strings.TrimSpace(format))
@@ -199,6 +199,11 @@ func (a *DesktopApp) SaveExport(format string) (string, error) {
 	case "cbom", "cdx", "cyclonedx":
 		data, err = server.ExportCBOMWithOptions(snap, server.CBOMOptions{ToolVersion: version})
 		defaultFilename = "pqc-monitor-cbom.cdx.json"
+		filterName = "CycloneDX CBOM (*.cdx.json)"
+		filterPattern = "*.cdx.json"
+	case "cbom-anon":
+		data, err = server.ExportCBOMWithOptions(snap, server.CBOMOptions{ToolVersion: version, Anonymize: true})
+		defaultFilename = "pqc-monitor-cbom-anonimo.cdx.json"
 		filterName = "CycloneDX CBOM (*.cdx.json)"
 		filterPattern = "*.cdx.json"
 	default:

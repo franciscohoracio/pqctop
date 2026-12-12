@@ -55,6 +55,7 @@ type cliConfig struct {
 	AppsDBPath   string
 	JSONMode     bool
 	CBOMMode     bool
+	Anonymize    bool
 	Capture      bool
 	QUICPortsRaw string
 	FailOnRaw    string
@@ -136,6 +137,7 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	fs.StringVar(&cfg.AppsDBPath, "apps-db", "", "ruta a un archivo apps.json adicional con prioridad sobre el embebido")
 	fs.BoolVar(&cfg.JSONMode, "json", false, "emitir snapshot en JSON por stdout y salir sin levantar la GUI")
 	fs.BoolVar(&cfg.CBOMMode, "cbom", false, "emitir inventario criptográfico CBOM CycloneDX 1.6 por stdout y salir sin levantar la GUI")
+	fs.BoolVar(&cfg.Anonymize, "anonymize", false, "con --cbom, sustituir el nombre del equipo y el directorio personal de las rutas para compartir el CBOM")
 	fs.BoolVar(&cfg.Capture, "capture", false, "activar captura pasiva opcional de metadatos de handshake (en memoria, sin elevación)")
 	fs.StringVar(&cfg.QUICPortsRaw, "quic-ports", "443", "lista separada por comas de puertos UDP a inspeccionar como QUIC")
 	fs.StringVar(&cfg.FailOnRaw, "fail-on", "", "lista de veredictos separados por comas que provocan código de salida 3")
@@ -154,6 +156,9 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 
 	if cfg.JSONMode && cfg.CBOMMode {
 		return cfg, fmt.Errorf("los modos --json y --cbom son excluyentes")
+	}
+	if cfg.Anonymize && !cfg.CBOMMode {
+		return cfg, fmt.Errorf("--anonymize solo aplica a --cbom")
 	}
 	if cfg.Port < 0 || cfg.Port > 65535 {
 		return cfg, fmt.Errorf("puerto inválido %d (debe estar entre 0 y 65535)", cfg.Port)
@@ -270,7 +275,7 @@ func runSnapshotCmd(cfg cliConfig, stdout, stderr io.Writer) int {
 	if cfg.Capture {
 		capSt := coord.SetCapture(baseCtx, true)
 		if capSt.State == model.CaptureStateNoDisponible {
-			fmt.Fprintf(stderr, "aviso: captura pasiva no disponible (%s); continuando en modo estimado\n", capSt.Reason)
+			warnCaptureUnavailable(stderr, capSt)
 		}
 		defer coord.stopCaptureLoop()
 	}
@@ -314,7 +319,7 @@ func runSnapshotCmd(cfg cliConfig, stdout, stderr io.Writer) int {
 	snap := st.Snapshot()
 
 	if cfg.CBOMMode {
-		raw, err := server.ExportCBOMWithOptions(snap, server.CBOMOptions{ToolVersion: version})
+		raw, err := server.ExportCBOMWithOptions(snap, server.CBOMOptions{ToolVersion: version, Anonymize: cfg.Anonymize})
 		if err != nil {
 			fmt.Fprintf(stderr, "error: generando CBOM: %v\n", err)
 			return 1
@@ -392,7 +397,7 @@ func runLocalServerWithContext(ctx context.Context, cfg cliConfig, stdout, stder
 	if cfg.Capture {
 		capSt := coord.SetCapture(ctx, true)
 		if capSt.State == model.CaptureStateNoDisponible {
-			fmt.Fprintf(stderr, "aviso: captura pasiva no disponible (%s); continuando en modo estimado\n", capSt.Reason)
+			warnCaptureUnavailable(stderr, capSt)
 		}
 	}
 
@@ -610,5 +615,14 @@ func printProbeText(w io.Writer, res model.ProbeResult) {
 		if len(res.SSHHostKeyAlgorithms) > 0 {
 			fmt.Fprintf(w, "Host keys:   %s\n", strings.Join(res.SSHHostKeyAlgorithms, ", "))
 		}
+	}
+}
+
+// warnCaptureUnavailable tells the CLI user why passive capture could not start and, when
+// available, the OS-specific steps to enable it (e.g. installing Npcap on Windows).
+func warnCaptureUnavailable(w io.Writer, st model.CaptureStatus) {
+	fmt.Fprintf(w, "aviso: captura pasiva no disponible (%s); continuando en modo estimado\n", st.Reason)
+	if instr := strings.TrimSpace(st.Instructions); instr != "" {
+		fmt.Fprintf(w, "  cómo habilitarla: %s\n", instr)
 	}
 }

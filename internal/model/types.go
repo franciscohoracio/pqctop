@@ -351,6 +351,7 @@ type Summary struct {
 type Snapshot struct {
 	GeneratedAt time.Time     `json:"generated_at"`
 	Capture     CaptureStatus `json:"capture"`
+	Provenance  Provenance    `json:"provenance"`
 	Summary     Summary       `json:"summary"`
 	Apps        []AppSummary  `json:"apps"`
 	Connections []Connection  `json:"connections"`

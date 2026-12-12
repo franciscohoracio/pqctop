@@ -565,7 +565,7 @@
         cmdBox.appendChild(copyBtn);
         wrap.appendChild(cmdBox);
       }
-      if (step.url) {
+      if (isExternalURL(step.url)) {
         const link = el("a", "remediation-link", step.url);
         link.href = step.url;
         link.target = "_blank";
@@ -1255,6 +1255,31 @@
     return Boolean(window.go && window.go.main && window.go.main.DesktopApp);
   }
 
+  function isExternalURL(url) {
+    return typeof url === "string" && /^https?:\/\//i.test(url);
+  }
+
+  // In the desktop app, external links (e.g. the Npcap download in the capture diagnostics
+  // and the Help) must open in the system browser: a plain target="_blank" navigation inside
+  // the embedded WebView is not guaranteed to leave the app. In --web mode the browser
+  // already handles target="_blank", so the click is left alone.
+  function openExternalLinksInSystemBrowser() {
+    document.addEventListener("click", (ev) => {
+      const link = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+      if (!link) {
+        return;
+      }
+      const url = link.getAttribute("href");
+      if (!isExternalURL(url)) {
+        return;
+      }
+      if (isDesktopMode() && window.runtime && typeof window.runtime.BrowserOpenURL === "function") {
+        ev.preventDefault();
+        window.runtime.BrowserOpenURL(url);
+      }
+    });
+  }
+
   // Networking: Snapshot + live updates
   async function loadSnapshot() {
     try {
@@ -1354,6 +1379,8 @@
 
   // Wire UI events
   function initEvents() {
+    openExternalLinksInSystemBrowser();
+
     document.querySelectorAll(".tab").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
@@ -1429,6 +1456,15 @@
       }
     });
 
+    // exportURL maps a UI export format to the --web download endpoint; "cbom-anon" is the
+    // anonymized CBOM (host name and home directory replaced).
+    function exportURL(format) {
+      if (format === "cbom-anon") {
+        return "/api/export?format=cbom&anonymize=1";
+      }
+      return `/api/export?format=${encodeURIComponent(format)}`;
+    }
+
     document.querySelectorAll("[data-export]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const format = btn.dataset.export;
@@ -1443,7 +1479,7 @@
           }
           return;
         }
-        window.location.href = `/api/export?format=${encodeURIComponent(format)}`;
+        window.location.href = exportURL(format);
       });
     });
 
