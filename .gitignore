@@ -1,0 +1,5 @@
+dist/
+/pqc-monitor
+/pqc-monitor.exe
+*.out
+.DS_Store

@@ -1,0 +1,26 @@
+# Reporte pqc-monitor
+
+Generado: 2026-12-12T12:00:00Z
+
+## Resumen
+
+- **Apps vistas:** 2
+- **Conexiones protegidas (probable):** 50.0% (1/2)
+- **Apps por actualizar:** 0
+- **Destinos sin PQC:** 1
+- **Cobertura:** 100.0%
+
+## Aplicaciones por riesgo
+
+| Aplicación | Versión | Capacidad cliente | Destinos | Peor veredicto | Acción recomendada |
+| :--- | :--- | :--- | ---: | :--- | :--- |
+| LegacyApp | — | desconocido | 1 | Sin cifrar | Conexión en texto claro sin cifrado; migra a un protocolo cifrado si está disponible. |
+| Google Chrome | 131.0.6778.85 | soporta | 1 | Protegida (probable) | Protección probable contra harvest now, decrypt later (no se observa la negociación real). |
+
+## Limitaciones
+
+- **Capacidad medida vs. negociación observada:** pqc-monitor mide la capacidad del servidor mediante un sondeo independiente y estima la capacidad del cliente; no captura paquetes ni observa la negociación real. El veredicto `protegida` indica siempre protección **probable**, no confirmada.
+- **Sin soporte de QUIC / HTTP/3 (UDP):** solo se inspeccionan conexiones TCP.
+- **Sin privilegios de administrador:** los procesos protegidos o de otros usuarios aparecen como `sin acceso`.
+- **Nombres de host aproximados:** en macOS y Linux los nombres obtenidos por PTR o certificado son aproximados (`≈`).
+- **Sondeos SSH:** cierran antes de autenticar, pero dejan entradas `[preauth]` en el log del servidor remoto.

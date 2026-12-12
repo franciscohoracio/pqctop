@@ -1,0 +1,46 @@
+schema: spec-driven
+
+context: |
+  Language: es
+  All artifacts must be written in es.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  Proyecto: pqc-monitor, herramienta open source (Apache-2.0) de escritorio
+  nativa (Wails v2) para Windows, macOS y Linux que muestra en su propia ventana
+  qué aplicaciones del equipo están protegidas con criptografía post-cuántica (PQC)
+  contra "harvest now, decrypt later" y qué acción tomar.
+
+  Restricciones de diseño:
+  - Go >= 1.26; Wails v2 (webview nativo del SO, CGO para la capa de escritorio
+    y compilación nativa por SO en CI/Release); paquetes internal/* portables sin cgo.
+  - Sin permisos de administrador, sin drivers, sin captura de paquetes, sin MITM.
+  - Dependencias mínimas: wails/v2, gopsutil/v4, golang.org/x/sys, howett.net/plist; resto stdlib.
+  - UI: HTML/CSS/JS vanilla embebido con embed.FS, sin build de Node; modo web local opcional (--web).
+  - Todo local: sin telemetría; solo se contactan destinos que las apps ya contactaron.
+  - Honestidad: la herramienta mide capacidad del servidor y estima la del cliente;
+    nunca debe presentar una estimación como negociación observada.
+
+  Estructura: cmd/pqc-monitor, internal/{sockets,names,probe,clientcap,model,store,server},
+  web/static, data/apps.json, wails.json.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing

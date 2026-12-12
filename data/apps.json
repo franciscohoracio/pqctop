@@ -1,0 +1,73 @@
+{
+  "apps": [
+    {
+      "id": "google-chrome",
+      "name": "Google Chrome",
+      "protocol": "tls",
+      "executables": {
+        "windows": ["chrome.exe"],
+        "darwin": ["Google Chrome", "Google Chrome Helper", "Google Chrome Helper (Aperitif)"],
+        "linux": ["chrome", "google-chrome", "google-chrome-stable"]
+      },
+      "min_version": "131",
+      "algorithm": "X25519MLKEM768",
+      "source": "https://chromestatus.com/feature/5257822742249472",
+      "verified": "2026-12-12"
+    },
+    {
+      "id": "microsoft-edge",
+      "name": "Microsoft Edge",
+      "protocol": "tls",
+      "executables": {
+        "windows": ["msedge.exe"],
+        "darwin": ["Microsoft Edge", "Microsoft Edge Helper"],
+        "linux": ["msedge", "microsoft-edge", "microsoft-edge-stable"]
+      },
+      "min_version": "131",
+      "algorithm": "X25519MLKEM768",
+      "source": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/postquantumkeyagreementenabled",
+      "verified": "2026-12-12"
+    },
+    {
+      "id": "mozilla-firefox",
+      "name": "Mozilla Firefox",
+      "protocol": "tls",
+      "executables": {
+        "windows": ["firefox.exe"],
+        "darwin": ["firefox", "Firefox"],
+        "linux": ["firefox", "firefox-bin", "firefox-esr"]
+      },
+      "min_version": "132",
+      "algorithm": "X25519MLKEM768",
+      "source": "https://www.firefox.com/en-US/firefox/132.0/releasenotes/",
+      "verified": "2026-12-12"
+    },
+    {
+      "id": "apple-safari",
+      "name": "Safari",
+      "protocol": "tls",
+      "executables": {
+        "darwin": ["Safari"]
+      },
+      "min_version": "26",
+      "algorithm": "X25519MLKEM768",
+      "source": "https://support.apple.com/guide/security/secc7c82e533/web",
+      "verified": "2026-12-12"
+    },
+    {
+      "id": "openssh-client",
+      "name": "OpenSSH",
+      "protocol": "ssh",
+      "executables": {
+        "windows": ["ssh.exe"],
+        "darwin": ["ssh"],
+        "linux": ["ssh"]
+      },
+      "min_version": "9.9",
+      "algorithm": "mlkem768x25519-sha256",
+      "source": "https://www.openssh.com/txt/release-9.9",
+      "verified": "2026-12-12",
+      "notes": "OpenSSH 9.9 introdujo mlkem768x25519-sha256 habilitado por defecto; OpenSSH 10.0 lo promovió como algoritmo KEX principal."
+    }
+  ]
+}

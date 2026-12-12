@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-14
+            arch: arm64
+          - name: macos-amd64
+            os: macos-13
+            arch: amd64
+          - name: windows-amd64
+            os: windows-latest
+            arch: amd64
+          - name: linux-amd64
+            os: ubuntu-latest
+            arch: amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Linux WebKitGTK dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      - name: Package macOS .app bundle
+        if: runner.os == 'macOS'
+        env:
+          VERSION: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          SHORT_COMMIT="${COMMIT:0:7}"
+          VERSION="${VERSION#v}" COMMIT="${SHORT_COMMIT}" ./scripts/build-macos-app.sh
+          mkdir -p release-assets
+          ditto -c -k --sequesterRsrc --keepParent dist/pqc-monitor.app "release-assets/pqc-monitor_${VERSION}_darwin_${{ matrix.arch }}.zip"
+
+      - name: Package Windows desktop binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          $ver = $env:VERSION.TrimStart('v')
+          $shortCommit = $env:COMMIT.Substring(0, 7)
+          $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          New-Item -ItemType Directory -Force -Path dist, release-assets | Out-Null
+          go build -tags desktop,production -trimpath -ldflags "-H windowsgui -s -w -X main.version=$ver -X main.commit=$shortCommit -X main.date=$date" -o dist/pqc-monitor.exe ./cmd/pqc-monitor
+          Copy-Item LICENSE, README.md dist/
+          Compress-Archive -Path dist/pqc-monitor.exe, dist/LICENSE, dist/README.md -DestinationPath "release-assets/pqc-monitor_${env:VERSION}_windows_${{ matrix.arch }}.zip"
+
+      - name: Package Linux desktop binary
+        if: runner.os == 'Linux'
+        env:
+          VERSION: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          VER="${VERSION#v}"
+          SHORT_COMMIT="${COMMIT:0:7}"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p dist release-assets
+          go build -tags desktop,production,webkit2_41 -trimpath -ldflags "-s -w -X main.version=${VER} -X main.commit=${SHORT_COMMIT} -X main.date=${DATE}" -o dist/pqc-monitor ./cmd/pqc-monitor
+          cp LICENSE README.md dist/
+          tar -czf "release-assets/pqc-monitor_${VERSION}_linux_${{ matrix.arch }}.tar.gz" -C dist pqc-monitor LICENSE README.md
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.name }}
+          path: release-assets/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum * > checksums.txt
+          cat checksums.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

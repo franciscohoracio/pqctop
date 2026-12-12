@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pqc-monitor — Estado PQC local</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">PQ</div>
+        <div>
+          <h1>pqc-monitor</h1>
+          <p class="subtitle">Inventario local de protección post-cuántica (HNDL)</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="sse-status" class="status-pill status-connecting" role="status" aria-live="polite">Conectando…</span>
+        <div class="export-group" role="group" aria-label="Exportar inventario">
+          <button type="button" class="btn btn-secondary" data-export="json">JSON</button>
+          <button type="button" class="btn btn-secondary" data-export="csv">CSV</button>
+          <button type="button" class="btn btn-secondary" data-export="md">Markdown</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="summary-grid" aria-label="Resumen de la sesión">
+      <article class="card">
+        <span class="card-label">Apps vistas</span>
+        <strong id="metric-apps-seen" class="card-value">0</strong>
+        <span id="metric-total-conns" class="card-hint">0 conexiones</span>
+      </article>
+      <article class="card card-ok">
+        <span class="card-label">Protegidas (probable)</span>
+        <strong id="metric-protected-pct" class="card-value">0 %</strong>
+        <span id="metric-protected-count" class="card-hint">Solo veredicto protegida</span>
+      </article>
+      <article class="card card-warn">
+        <span class="card-label">Apps por actualizar</span>
+        <strong id="metric-apps-update" class="card-value">0</strong>
+        <span class="card-hint">Servidor listo, cliente antiguo</span>
+      </article>
+      <article class="card card-danger">
+        <span class="card-label">Destinos sin PQC</span>
+        <strong id="metric-without-pqc" class="card-value">0</strong>
+        <span class="card-hint">Proveedor, legacy o sin cifrar</span>
+      </article>
+      <article class="card">
+        <span class="card-label">Cobertura</span>
+        <strong id="metric-coverage-pct" class="card-value">0 %</strong>
+        <span id="metric-indeterminate-count" class="card-hint">Veredictos determinados</span>
+      </article>
+    </section>
+
+    <nav class="tabs" role="tablist" aria-label="Vistas principales">
+      <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="apps">Apps</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="connections">Conexiones</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="probe">Probar host</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="help">Ayuda</button>
+    </nav>
+
+    <main class="main-content">
+      <!-- Pestaña Apps -->
+      <section id="panel-apps" class="tab-panel active" role="tabpanel">
+        <div class="apps-layout">
+          <div class="table-card">
+            <div class="panel-header">
+              <h2>Aplicaciones ordenadas por riesgo</h2>
+              <span class="panel-note">Haz clic en una app para ver sus destinos</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" aria-label="Aplicaciones">
+                <thead>
+                  <tr>
+                    <th>Aplicación</th>
+                    <th>Versión</th>
+                    <th>Capacidad cliente</th>
+                    <th>Destinos</th>
+                    <th>Distribución</th>
+                    <th>Peor veredicto</th>
+                    <th>Acción recomendada</th>
+                  </tr>
+                </thead>
+                <tbody id="apps-tbody">
+                  <tr><td colspan="7" class="empty-cell">Esperando lecturas de conexiones…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <aside id="app-detail" class="detail-drawer hidden" aria-label="Detalle de aplicación">
+            <div class="detail-header">
+              <div>
+                <h3 id="detail-title">Aplicación</h3>
+                <p id="detail-meta" class="detail-meta"></p>
+              </div>
+              <button type="button" id="detail-close" class="btn-icon" aria-label="Cerrar panel">✕</button>
+            </div>
+            <div id="detail-list" class="detail-list"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- Pestaña Conexiones -->
+      <section id="panel-connections" class="tab-panel" role="tabpanel" hidden>
+        <div class="table-card">
+          <div class="toolbar">
+            <input id="conn-search" class="search-input" type="search" placeholder="Buscar por app, dominio o IP…" aria-label="Buscar conexiones">
+            <div class="filter-group" role="group" aria-label="Filtrar por veredicto">
+              <button type="button" class="filter-pill active" data-filter="all">Todos</button>
+              <button type="button" class="filter-pill" data-filter="no-pqc">Solo sin PQC</button>
+              <button type="button" class="filter-pill" data-filter="protected">Solo protegidas</button>
+              <button type="button" class="filter-pill" data-filter="update">Actualiza la app</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" aria-label="Conexiones de la sesión">
+              <thead>
+                <tr>
+                  <th>App / PID</th>
+                  <th>Destino</th>
+                  <th>Protocolo</th>
+                  <th>KEX / Grupo</th>
+                  <th>Certificado / Banner</th>
+                  <th>Servidor</th>
+                  <th>Cliente</th>
+                  <th>Veredicto</th>
+                  <th>Estado</th>
+                </tr>
+              </thead>
+              <tbody id="connections-tbody">
+                <tr><td colspan="9" class="empty-cell">Sin conexiones observadas aún.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Pestaña Probar host -->
+      <section id="panel-probe" class="tab-panel" role="tabpanel" hidden>
+        <div class="probe-layout">
+          <div class="table-card probe-box">
+            <h2>Prueba manual de host</h2>
+            <p class="panel-note">Sondea bajo demanda cualquier <code>host[:puerto]</code> (puerto 443 por defecto; puerto 22 usa SSH). Ignora la caché.</p>
+            <form id="probe-form" class="probe-form">
+              <input id="probe-input" class="search-input" type="text" placeholder="Ej. cloudflare.com o github.com:22" autocomplete="off" required>
+              <button type="submit" id="probe-submit" class="btn btn-primary">Probar</button>
+            </form>
+            <p id="probe-hint" class="probe-hint hidden"></p>
+            <div id="probe-result" class="probe-result hidden"></div>
+          </div>
+
+          <div class="table-card">
+            <div class="panel-header">
+              <h2>Historial de pruebas de la sesión</h2>
+              <span id="probe-history-count" class="panel-note">0 pruebas</span>
+            </div>
+            <div id="probe-history" class="history-list">
+              <p class="empty-cell">Aún no has ejecutado pruebas manuales en esta sesión.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Pestaña Ayuda -->
+      <section id="panel-help" class="tab-panel" role="tabpanel" hidden>
+        <div class="help-grid">
+          <article class="help-card">
+            <h2>¿Qué es <em>harvest now, decrypt later</em> (HNDL)?</h2>
+            <p>
+              Es una amenaza en la que un adversario captura hoy tráfico cifrado con intercambio de claves clásico
+              (como X25519 o ECDHE) y lo almacena para descifrarlo en el futuro cuando existan ordenadores cuánticos
+              capaces de romper esa criptografía. Los datos con valor confidencial a largo plazo ya están expuestos hoy.
+            </p>
+          </article>
+
+          <article class="help-card">
+            <h2>¿Qué es la PQC híbrida?</h2>
+            <p>
+              Combina un intercambio clásico probado con un mecanismo post-cuántico estandarizado por el NIST
+              (como <code>X25519MLKEM768</code> en TLS 1.3 o <code>mlkem768x25519-sha256</code> en SSH).
+              Así la sesión queda protegida incluso si uno de los dos algoritmos llegara a debilitarse.
+            </p>
+          </article>
+
+          <article class="help-card help-card-wide">
+            <h2>Qué mide esta herramienta y qué NO mide</h2>
+            <ul class="help-list">
+              <li>
+                <strong>Capacidad del servidor frente a negociación real:</strong> <code>pqc-monitor</code>
+                <strong>no captura paquetes ni observa la negociación real</strong> de tus aplicaciones. Abre un sondeo
+                independiente para medir qué soporta el servidor y estima la capacidad del cliente local. Por eso
+                el veredicto <code>protegida</code> se presenta siempre como <strong>protección probable</strong>, no confirmada,
+                y no detecta ataques de <em>downgrade</em>.
+              </li>
+              <li>
+                <strong>Sin soporte de QUIC / HTTP/3 (UDP):</strong> solo se enumeran conexiones TCP. El tráfico de
+                navegadores que usan QUIC/HTTP3 (por ejemplo hacia Google o Cloudflare) no se observa en el inventario.
+              </li>
+              <li>
+                <strong>Procesos sin acceso:</strong> la herramienta corre sin privilegios de administrador. Las
+                conexiones de procesos protegidos o de otros usuarios se conservan etiquetadas como <code>sin acceso</code>.
+              </li>
+              <li>
+                <strong>Datos aproximados (<code>≈</code>):</strong> en macOS y Linux los nombres de host obtenidos por
+                PTR o certificado llevan la marca <code>≈</code> (aproximado). Las capacidades inferidas por versión de
+                compilador Go llevan confianza <code>media</code> (<code>≈</code>) porque un binario puede restringir sus
+                <code>CurvePreferences</code>.
+              </li>
+              <li>
+                <strong>Advertencia sobre sondeos SSH (<code>[preauth]</code>):</strong> el sondeo SSH lee el banner y el
+                mensaje <code>KEXINIT</code> y cierra la conexión sin autenticarse, lo que genera un registro
+                <code>[preauth]</code> en el servidor remoto (puede disparar alertas en fail2ban o EDR). Se puede
+                desactivar con <code>--no-ssh</code> o limitar con <code>--exclude</code> y <code>--no-private</code>.
+              </li>
+            </ul>
+          </article>
+
+          <article class="help-card help-card-wide">
+            <h2>Leyenda de veredictos</h2>
+            <div class="legend-grid">
+              <div class="legend-item">
+                <span class="badge badge-sin-cifrar">Sin cifrar</span>
+                <p>Conexión en puerto de texto claro (80, 21, 23, 110, 143). Sin cifrado alguno.</p>
+              </div>
+              <div class="legend-item">
+                <span class="badge badge-legacy">Protocolo obsoleto</span>
+                <p>El servidor solo acepta TLS 1.2 o inferior, o KEX SSH obsoletos basados en SHA-1.</p>
+              </div>
+              <div class="legend-item">
+                <span class="badge badge-actualiza-app">Actualiza la app</span>
+                <p>El servidor ya ofrece PQC, pero tu versión local de la app no la soporta. Actualízala.</p>
+              </div>
+              <div class="legend-item">
+                <span class="badge badge-sin-pqc-proveedor">Sin PQC (proveedor)</span>
+                <p>El servidor usa cifrado moderno clásico (TLS 1.3 o SSH moderno) pero aún no ofrece PQC.</p>
+              </div>
+              <div class="legend-item">
+                <span class="badge badge-servidor-listo">Servidor listo</span>
+                <p>El servidor ofrece PQC, pero se desconoce la capacidad del cliente local. No cuenta como protegida.</p>
+              </div>
+              <div class="legend-item">
+                <span class="badge badge-protegida">Protegida (probable)</span>
+                <p>Servidor y cliente soportan PQC. Es el único veredicto que suma al porcentaje protegido.</p>
+              </div>
+              <div class="legend-item">
+                <span class="badge badge-indeterminado">Indeterminado</span>
+                <p>Sin datos suficientes: error de sondeo, rechazo sin SNI, puerto no auditado o destino excluido.</p>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

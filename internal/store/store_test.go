@@ -1,0 +1,401 @@
+package store
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"pqc-monitor/internal/model"
+	"pqc-monitor/internal/names"
+)
+
+func TestStoreDebounce50ChangesProduceSingleEvent(t *testing.T) {
+	st := New(WithDebounce(250 * time.Millisecond))
+	defer st.Close()
+
+	ch, unsub := st.Subscribe()
+	defer unsub()
+
+	// Perform 50 distinct mutations over ~100ms.
+	for i := 0; i < 50; i++ {
+		st.UpsertConnections([]model.Connection{
+			{
+				PID:        int32(1000 + i),
+				AppName:    "chrome",
+				Executable: "/bin/chrome",
+				RemoteIP:   fmt.Sprintf("198.51.100.%d", i+1),
+				RemotePort: 443,
+				Active:     true,
+				FirstSeen:  time.Now(),
+				LastSeen:   time.Now(),
+			},
+		})
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Expect exactly 1 grouped event within 500ms, containing all 50 connections.
+	var received []model.Snapshot
+	timeout := time.After(600 * time.Millisecond)
+	for {
+		select {
+		case snap := <-ch:
+			received = append(received, snap)
+		case <-timeout:
+			goto done
+		}
+	}
+
+done:
+	if len(received) != 1 {
+		t.Fatalf("expected 1 debounced event for 50 changes in 100ms, got %d", len(received))
+	}
+	if len(received[0].Connections) != 50 {
+		t.Errorf("expected snapshot to include all 50 connections, got %d", len(received[0].Connections))
+	}
+}
+
+func TestStoreRecalculatesVerdictsAndCertHostnameFallback(t *testing.T) {
+	st := New()
+	defer st.Close()
+
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	st.UpsertConnections([]model.Connection{
+		{
+			PID:        100,
+			AppName:    "chrome",
+			Executable: "/bin/chrome",
+			RemoteIP:   "1.1.1.1",
+			RemotePort: 443,
+			Active:     true,
+			FirstSeen:  now,
+			LastSeen:   now,
+		},
+	})
+
+	// Before probe: indeterminado.
+	snap := st.Snapshot()
+	if snap.Connections[0].Verdict != model.VerdictIndeterminado {
+		t.Fatalf("initial verdict = %q, want indeterminado", snap.Connections[0].Verdict)
+	}
+
+	// Probe returns PQC + certificate SAN -> verdict becomes servidor-listo and hostname populated from cert.
+	st.SetProbeResult("1.1.1.1", 443, model.ProbeResult{
+		Host:       "1.1.1.1",
+		Port:       443,
+		Protocol:   "tls",
+		TLSVersion: model.TLSVersion13,
+		CurveID:    model.CurveX25519MLKEM768,
+		CurveName:  "X25519MLKEM768",
+		Certificate: &model.CertInfo{
+			DNSNames: []string{"cloudflare.com"},
+			Valid:    true,
+		},
+	})
+
+	snap = st.Snapshot()
+	if snap.Connections[0].Verdict != model.VerdictServidorListo {
+		t.Errorf("verdict after PQC probe = %q, want servidor-listo", snap.Connections[0].Verdict)
+	}
+	if snap.Connections[0].Hostname != "cloudflare.com" || snap.Connections[0].NameSource != model.NameSourceCertificado {
+		t.Errorf("expected certificate hostname fallback, got host=%q src=%q", snap.Connections[0].Hostname, snap.Connections[0].NameSource)
+	}
+
+	// Client capability resolved to soporta -> verdict becomes protegida and protected % becomes 100.
+	st.SetClientCapability("/bin/chrome", "chrome", "tls", model.ClientCapability{
+		Protocol:   "tls",
+		Support:    model.ClientSoporta,
+		Confidence: model.ClientConfidenceAlta,
+		AppName:    "Google Chrome",
+		Version:    "131.0.6778.85",
+		MinVersion: "131",
+		Source:     "https://chromestatus.com/feature/5257822742249472",
+	})
+
+	snap = st.Snapshot()
+	if snap.Connections[0].Verdict != model.VerdictProtegida {
+		t.Errorf("verdict after client cap = %q, want protegida", snap.Connections[0].Verdict)
+	}
+	if snap.Summary.ProtectedPercent != 100 || snap.Summary.CoveragePercent != 100 {
+		t.Errorf("unexpected summary: %+v", snap.Summary)
+	}
+	if len(snap.Apps) != 1 || snap.Apps[0].AppName != "Google Chrome" {
+		t.Errorf("unexpected apps aggregation: %+v", snap.Apps)
+	}
+}
+
+func TestKeyForVariants(t *testing.T) {
+	k1 := KeyFor(model.Connection{Executable: "/bin/curl", AppName: "curl", RemoteIP: "1.1.1.1", RemotePort: 443})
+	if k1.App != "/bin/curl" {
+		t.Errorf("expected Executable key, got %+v", k1)
+	}
+
+	k2 := KeyFor(model.Connection{PID: 77, NoAccess: true, AppName: "sin acceso", RemoteIP: "1.1.1.1", RemotePort: 443})
+	if k2.App != "sin acceso:77" {
+		t.Errorf("expected sin acceso:77 key, got %+v", k2)
+	}
+
+	k3 := KeyFor(model.Connection{AppName: "safari", RemoteIP: "1.1.1.1", RemotePort: 443})
+	if k3.App != "safari" {
+		t.Errorf("expected AppName fallback key, got %+v", k3)
+	}
+}
+
+func TestStoreUpsertMergeUpdatesAndClock(t *testing.T) {
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(10 * time.Second)
+	tEarlier := t0.Add(-5 * time.Second)
+
+	st := New(WithClock(func() time.Time { return t1 }))
+	defer st.Close()
+
+	added := st.UpsertConnections([]model.Connection{
+		{
+			PID:        100,
+			AppName:    "app",
+			Executable: "",
+			RemoteIP:   "198.51.100.1",
+			RemotePort: 443,
+			Active:     true,
+			FirstSeen:  t0,
+			LastSeen:   t0,
+		},
+	})
+	if len(added) != 1 {
+		t.Fatalf("expected 1 added key, got %d", len(added))
+	}
+
+	// Update existing connection (same key because Executable is empty -> key uses AppName "app").
+	added = st.UpsertConnections([]model.Connection{
+		{
+			PID:            105,
+			AppName:        "app",
+			RemoteIP:       "198.51.100.1",
+			RemotePort:     443,
+			Hostname:       "api.example.test",
+			NameSource:     model.NameSourcePTR,
+			NameConfidence: model.NameConfidenceAproximada,
+			Active:         false,
+			FirstSeen:      tEarlier,
+			LastSeen:       t1,
+			Probe: &model.ProbeResult{
+				Host:       "198.51.100.1",
+				Port:       443,
+				Protocol:   "tls",
+				TLSVersion: model.TLSVersion13,
+				CurveID:    model.CurveX25519MLKEM768,
+			},
+			Client: model.ClientCapability{
+				Protocol: "tls",
+				Support:  model.ClientSoporta,
+				AppName:  "Example App",
+				Source:   "kb",
+			},
+		},
+	})
+	if len(added) != 0 {
+		t.Fatalf("expected 0 new keys on update, got %d", len(added))
+	}
+
+	snap := st.Snapshot()
+	if !snap.GeneratedAt.Equal(t1) {
+		t.Errorf("GeneratedAt = %v, want %v", snap.GeneratedAt, t1)
+	}
+	if len(snap.Connections) != 1 {
+		t.Fatalf("expected 1 connection, got %d", len(snap.Connections))
+	}
+	c := snap.Connections[0]
+	if c.PID != 105 || c.Active || !c.FirstSeen.Equal(tEarlier) || !c.LastSeen.Equal(t1) {
+		t.Errorf("unexpected updated dynamic fields: %+v", c)
+	}
+	if c.Hostname != "api.example.test" || c.Verdict != model.VerdictProtegida {
+		t.Errorf("unexpected enriched fields: host=%q verdict=%q", c.Hostname, c.Verdict)
+	}
+}
+
+func TestStoreSetHostnamePrecedence(t *testing.T) {
+	st := New()
+	defer st.Close()
+
+	st.UpsertConnections([]model.Connection{
+		{PID: 1, AppName: "a", Executable: "/bin/a", RemoteIP: "1.1.1.1", RemotePort: 443, Active: true},
+		{PID: 2, AppName: "b", Executable: "/bin/b", RemoteIP: "8.8.8.8", RemotePort: 443, Active: true},
+	})
+
+	// Empty / whitespace hostname is ignored.
+	st.SetHostname("1.1.1.1", names.ResolvedName{Hostname: "   ", Source: model.NameSourceDNSCache})
+	if got := st.Snapshot().Connections[0].Hostname; got != "" {
+		t.Fatalf("expected blank hostname to be ignored, got %q", got)
+	}
+
+	// 1. Certificado sets hostname when empty.
+	st.SetHostname("1.1.1.1", names.ResolvedName{
+		Hostname:   "cert.example.test",
+		Source:     model.NameSourceCertificado,
+		Confidence: model.NameConfidenceAproximada,
+	})
+	// 2. PTR replaces certificado.
+	st.SetHostname("1.1.1.1", names.ResolvedName{
+		Hostname:   "ptr.example.test",
+		Source:     model.NameSourcePTR,
+		Confidence: model.NameConfidenceAproximada,
+	})
+	// 3. DNS cache replaces PTR.
+	st.SetHostname("1.1.1.1", names.ResolvedName{
+		Hostname:   "dns.example.test",
+		Source:     model.NameSourceDNSCache,
+		Confidence: model.NameConfidenceAlta,
+	})
+	// 4. Lower-priority certificado / PTR must NOT overwrite dns-cache.
+	st.SetHostname("1.1.1.1", names.ResolvedName{
+		Hostname:   "downgrade.example.test",
+		Source:     model.NameSourcePTR,
+		Confidence: model.NameConfidenceAproximada,
+	})
+	st.SetHostname("1.1.1.1", names.ResolvedName{
+		Hostname:   "cert-downgrade.example.test",
+		Source:     model.NameSourceCertificado,
+		Confidence: model.NameConfidenceAproximada,
+	})
+
+	for _, c := range st.Snapshot().Connections {
+		if c.RemoteIP == "1.1.1.1" {
+			if c.Hostname != "dns.example.test" || c.NameSource != model.NameSourceDNSCache || c.NameConfidence != model.NameConfidenceAlta {
+				t.Errorf("unexpected hostname state for 1.1.1.1: host=%q src=%q conf=%q", c.Hostname, c.NameSource, c.NameConfidence)
+			}
+		}
+		if c.RemoteIP == "8.8.8.8" && c.Hostname != "" {
+			t.Errorf("unexpected hostname leak to 8.8.8.8: %q", c.Hostname)
+		}
+	}
+
+	// Verify rank ordering helper directly.
+	if !(nameSourceRank(model.NameSourceDNSCache) > nameSourceRank(model.NameSourcePTR) &&
+		nameSourceRank(model.NameSourcePTR) > nameSourceRank(model.NameSourceCertificado) &&
+		nameSourceRank(model.NameSourceCertificado) > nameSourceRank("")) {
+		t.Errorf("unexpected nameSourceRank ordering")
+	}
+}
+
+func TestStoreSetClientCapabilityProtocolAndAppMatching(t *testing.T) {
+	st := New()
+	defer st.Close()
+
+	st.UpsertConnections([]model.Connection{
+		{PID: 1, AppName: "tool", Executable: "/bin/tool", RemoteIP: "1.1.1.1", RemotePort: 443, Active: true},
+		{PID: 1, AppName: "tool", Executable: "/bin/tool", RemoteIP: "1.1.1.1", RemotePort: 22, Active: true},
+		{PID: 2, AppName: "named-only", Executable: "", RemoteIP: "9.9.9.9", RemotePort: 443, Active: true},
+	})
+
+	st.SetProbeResult("1.1.1.1", 443, model.ProbeResult{Protocol: "tls", TLSVersion: model.TLSVersion13, CurveID: model.CurveX25519MLKEM768})
+	st.SetProbeResult("1.1.1.1", 22, model.ProbeResult{Protocol: "ssh", SSHKEXAlgorithms: []string{"mlkem768x25519-sha256"}})
+	st.SetProbeResult("9.9.9.9", 443, model.ProbeResult{Protocol: "tls", TLSVersion: model.TLSVersion13, CurveID: model.CurveX25519MLKEM768})
+
+	// Update TLS capability for /bin/tool -> must NOT alter SSH connection on port 22.
+	st.SetClientCapability("/bin/tool", "tool", "tls", model.ClientCapability{
+		Protocol: "tls",
+		Support:  model.ClientSoporta,
+		Source:   "kb",
+	})
+	// Update by appName when exePath is empty.
+	st.SetClientCapability("", "named-only", "tls", model.ClientCapability{
+		Protocol: "tls",
+		Support:  model.ClientNoSoporta,
+		Source:   "kb",
+	})
+
+	for _, c := range st.Snapshot().Connections {
+		switch {
+		case c.Executable == "/bin/tool" && c.RemotePort == 443:
+			if c.Verdict != model.VerdictProtegida {
+				t.Errorf("tool TLS verdict = %q, want protegida", c.Verdict)
+			}
+		case c.Executable == "/bin/tool" && c.RemotePort == 22:
+			if c.Verdict != model.VerdictServidorListo {
+				t.Errorf("tool SSH verdict = %q, want servidor-listo (TLS cap must not overwrite SSH)", c.Verdict)
+			}
+		case c.AppName == "named-only":
+			if c.Verdict != model.VerdictActualizaApp {
+				t.Errorf("named-only verdict = %q, want actualiza-app", c.Verdict)
+			}
+		}
+	}
+}
+
+func TestStoreSnapshotDeepCopySortingAndCloseLifecycle(t *testing.T) {
+	st := New(WithDebounce(15 * time.Millisecond))
+
+	st.UpsertConnections([]model.Connection{
+		{PID: 1, AppName: "z-app", Executable: "/bin/z", RemoteIP: "2.2.2.2", RemotePort: 443, Active: true},
+		{PID: 2, AppName: "a-app", Executable: "/bin/a", RemoteIP: "2.2.2.2", RemotePort: 8443, Active: true},
+		{PID: 3, AppName: "a-app", Executable: "/bin/a", RemoteIP: "2.2.2.2", RemotePort: 443, Active: true},
+		{PID: 4, AppName: "a-app", Executable: "/bin/a", RemoteIP: "1.1.1.1", RemotePort: 22, Active: true},
+	})
+	st.SetProbeResult("1.1.1.1", 22, model.ProbeResult{
+		Protocol:             "ssh",
+		SSHKEXAlgorithms:     []string{"mlkem768x25519-sha256"},
+		SSHHostKeyAlgorithms: []string{"ssh-ed25519"},
+	})
+	st.SetProbeResult("2.2.2.2", 443, model.ProbeResult{
+		Protocol:   "tls",
+		TLSVersion: model.TLSVersion13,
+		CurveID:    model.CurveX25519MLKEM768,
+		Certificate: &model.CertInfo{
+			DNSNames: []string{"original.example.test"},
+		},
+	})
+
+	snap := st.Snapshot()
+	// Mutate slices in returned snapshot and verify store's internal copies are untouched.
+	for i := range snap.Connections {
+		if snap.Connections[i].Probe != nil {
+			if snap.Connections[i].Probe.Certificate != nil && len(snap.Connections[i].Probe.Certificate.DNSNames) > 0 {
+				snap.Connections[i].Probe.Certificate.DNSNames[0] = "mutated"
+			}
+			if len(snap.Connections[i].Probe.SSHKEXAlgorithms) > 0 {
+				snap.Connections[i].Probe.SSHKEXAlgorithms[0] = "mutated"
+			}
+			if len(snap.Connections[i].Probe.SSHHostKeyAlgorithms) > 0 {
+				snap.Connections[i].Probe.SSHHostKeyAlgorithms[0] = "mutated"
+			}
+		}
+	}
+
+	snap2 := st.Snapshot()
+	for _, c := range snap2.Connections {
+		if c.RemoteIP == "2.2.2.2" && c.RemotePort == 443 {
+			if c.Probe.Certificate.DNSNames[0] != "original.example.test" {
+				t.Errorf("store DNSNames was mutated via snapshot copy")
+			}
+		}
+		if c.RemoteIP == "1.1.1.1" && c.RemotePort == 22 {
+			if c.Probe.SSHKEXAlgorithms[0] != "mlkem768x25519-sha256" || c.Probe.SSHHostKeyAlgorithms[0] != "ssh-ed25519" {
+				t.Errorf("store SSH slices were mutated via snapshot copy")
+			}
+		}
+	}
+
+	// Test latest-wins delivery when a slow subscriber does not drain immediately.
+	ch, unsub := st.Subscribe()
+	st.UpsertConnections([]model.Connection{{PID: 9, AppName: "first", Executable: "/bin/f", RemoteIP: "198.51.100.1", RemotePort: 443}})
+	time.Sleep(40 * time.Millisecond)
+	st.UpsertConnections([]model.Connection{{PID: 10, AppName: "second", Executable: "/bin/s", RemoteIP: "198.51.100.2", RemotePort: 443}})
+	time.Sleep(40 * time.Millisecond)
+
+	latest := <-ch
+	if len(latest.Connections) < 6 {
+		t.Errorf("expected latest-wins snapshot to include both updates, got %d connections", len(latest.Connections))
+	}
+	unsub()
+	unsub() // idempotent
+
+	// Close stops pending timers and closes subscribers; subscribing after Close returns closed channel.
+	st.UpsertConnections([]model.Connection{{PID: 11, AppName: "pending", Executable: "/bin/p", RemoteIP: "198.51.100.3", RemotePort: 443}})
+	st.Close()
+	st.Close() // idempotent
+
+	closedCh, closedUnsub := st.Subscribe()
+	if _, open := <-closedCh; open {
+		t.Errorf("expected Subscribe after Close to return closed channel")
+	}
+	closedUnsub()
+}

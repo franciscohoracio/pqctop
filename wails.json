@@ -1,0 +1,16 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "pqc-monitor",
+  "outputfilename": "pqc-monitor",
+  "frontend:install": "",
+  "frontend:build": "",
+  "author": {
+    "name": "pqc-monitor contributors"
+  },
+  "info": {
+    "productName": "pqc-monitor",
+    "productVersion": "0.1.0",
+    "copyright": "Copyright 2026 pqc-monitor contributors (Apache-2.0)",
+    "comments": "Monitor local de criptografía post-cuántica (PQC)"
+  }
+}
