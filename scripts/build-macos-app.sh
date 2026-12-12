@@ -64,4 +64,18 @@ if [[ -f "build/appicon.png" ]] && command -v sips >/dev/null && command -v icon
   rm -rf "$(dirname "${ICONSET}")"
 fi
 
+# Firma del bundle. Sin identidad de Apple se usa firma ad-hoc (gratis): deja la firma
+# del bundle válida y evita el diálogo "pqc-monitor.app está dañado" de Gatekeeper.
+# Para notarizar hace falta Developer ID: SIGN_IDENTITY="Developer ID Application: ...".
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+  echo "Firmando bundle con firma ad-hoc (sin coste)..."
+  codesign --force --deep --sign - --identifier io.pqc-monitor.app "${APP_BUNDLE}"
+else
+  echo "Firmando bundle con identidad: ${SIGN_IDENTITY}"
+  codesign --force --deep --options runtime --timestamp \
+    --sign "${SIGN_IDENTITY}" --identifier io.pqc-monitor.app "${APP_BUNDLE}"
+fi
+codesign -v --deep --strict "${APP_BUNDLE}"
+
 echo "Built ${APP_BUNDLE}"

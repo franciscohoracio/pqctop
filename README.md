@@ -24,6 +24,27 @@ Descarga el paquete de tu sistema desde GitHub Releases (`pqc-monitor.app` para 
 shasum -a 256 -c checksums.txt --ignore-missing
 ```
 
+**macOS — instalación sin cuenta de Apple Developer (coste 0):** el proyecto no paga firma ni notarización. El bundle se firma en modo *ad-hoc* y se instala sin cuarentena con:
+
+```bash
+# Descarga la última release con curl (no aplica cuarentena), verifica SHA-256,
+# firma ad-hoc e instala en /Applications
+./scripts/install-macos.sh
+# versión concreta u otra carpeta destino:
+VERSION=v0.1.0 DEST=~/Applications ./scripts/install-macos.sh
+```
+
+Si ya descargaste el `.zip` desde el navegador:
+
+```bash
+ditto -x -k pqc-monitor_vX.Y.Z_darwin_arm64.zip .
+xattr -dr com.apple.quarantine pqc-monitor.app
+codesign --force --deep --sign - pqc-monitor.app
+open pqc-monitor.app
+```
+
+> Si macOS muestra **“pqc-monitor.app” está dañado y no se puede abrir**, ese diálogo no ofrece “Abrir”: pulsa **Cancelar** y ejecuta los comandos anteriores. La firma ad-hoc deja el bundle válido sin certificado de pago.
+
 ### Compilar desde el código fuente (requiere Go ≥ 1.26 y compilador C/CGO del SO)
 
 No requiere Node.js ni npm (la interfaz vanilla `web/static` se embebe con `embed.FS`).
@@ -44,11 +65,12 @@ No requiere Node.js ni npm (la interfaz vanilla `web/static` se embebe con `embe
 
 ### Avisos de Gatekeeper (macOS) y SmartScreen (Windows)
 
-En el MVP1 los binarios de release se publican **sin firma digital** (con checksums SHA-256):
+En el MVP1 los binarios de release no están notarizados (eso requiere cuenta de pago), pero el bundle de macOS sí se firma en modo **ad-hoc** —gratis— al compilarlo o instalarlo, así que macOS no lo marca como “dañado”. En Windows no hay firma Authenticode (con checksums SHA-256):
 
-- **macOS (Gatekeeper):** tras comprobar el SHA-256 contra `checksums.txt`, quita la cuarentena del bundle con:
+- **macOS (Gatekeeper):** lo más simple es instalar con `scripts/install-macos.sh`, que descarga sin cuarentena, verifica el SHA-256 y firma el bundle. Si abres el `.app` descargado por el navegador sin ese paso, macOS pedirá confirmación: **Ajustes del Sistema → Privacidad y seguridad → “Abrir de todos modos”** (una sola vez). Como alternativa manual:
   ```bash
   xattr -dr com.apple.quarantine pqc-monitor.app
+  codesign --force --deep --sign - pqc-monitor.app
   ```
 - **Windows (SmartScreen):** tras verificar el hash (`Get-FileHash .\pqc-monitor.exe -Algorithm SHA256`), selecciona **Más información → Ejecutar de todas formas**.
 
