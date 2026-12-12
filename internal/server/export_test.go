@@ -143,8 +143,10 @@ func TestExportGoldenFormats(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reading golden file %s: %v", goldenPath, err)
 			}
-			if string(got) != string(want) {
-				t.Errorf("export %s mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", tc.query, string(got), string(want))
+			gotNorm := strings.ReplaceAll(string(got), "\r\n", "\n")
+			wantNorm := strings.ReplaceAll(string(want), "\r\n", "\n")
+			if gotNorm != wantNorm {
+				t.Errorf("export %s mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", tc.query, gotNorm, wantNorm)
 			}
 		})
 	}

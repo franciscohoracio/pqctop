@@ -3,6 +3,7 @@ package clientcap
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -148,7 +149,7 @@ func TestREADMEAppsJSONExamplePassesSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading README.md: %v", err)
 	}
-	content := string(raw)
+	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	const startMarker = "```json\n"
 	const endMarker = "\n```"
 	start := indexAfter(content, startMarker)
