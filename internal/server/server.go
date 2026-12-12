@@ -15,13 +15,14 @@ import (
 
 // Config configures the local HTTP server handler.
 type Config struct {
-	Store       *store.Store
-	Scheduler   *probe.Scheduler
-	SetCapture  func(enabled bool) model.CaptureStatus
-	ToolVersion string
-	Port        int
-	Token       string
-	StaticFS    fs.FS
+	Store                 *store.Store
+	Scheduler             *probe.Scheduler
+	SetCapture            func(enabled bool) model.CaptureStatus
+	CheckCaptureReadiness func() model.CapturePreflight
+	ToolVersion           string
+	Port                  int
+	Token                 string
+	StaticFS              fs.FS
 }
 
 type probeRequest struct {
@@ -137,6 +138,18 @@ func NewHandler(cfg Config) http.Handler {
 		}
 		st := cfg.SetCapture(req.Enabled)
 		writeJSON(w, http.StatusOK, st)
+	})
+
+	mux.HandleFunc("GET /api/capture/preflight", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.CheckCaptureReadiness == nil {
+			writeJSON(w, http.StatusServiceUnavailable, model.CapturePreflight{
+				Ready:   false,
+				Summary: "diagnóstico de captura no configurado",
+			})
+			return
+		}
+		res := cfg.CheckCaptureReadiness()
+		writeJSON(w, http.StatusOK, res)
 	})
 
 	mux.HandleFunc("GET /api/export", func(w http.ResponseWriter, r *http.Request) {

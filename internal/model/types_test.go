@@ -170,3 +170,48 @@ func TestModelJSONRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip mismatch:\noriginal: %+v\ndecoded:  %+v", original, decoded)
 	}
 }
+
+func TestCapturePreflightJSONRoundTrip(t *testing.T) {
+	original := CapturePreflight{
+		OS:      "darwin",
+		Ready:   false,
+		Summary: "Falta configurar permisos de lectura en /dev/bpf*.",
+		Checks: []PreflightCheck{
+			{
+				ID:     "interfaces",
+				Label:  "Interfaces de red activas",
+				Status: PreflightStatusOK,
+				Detail: "1 interfaz elegible: en0",
+			},
+			{
+				ID:     "bpf_open",
+				Label:  "Lectura de /dev/bpf*",
+				Status: PreflightStatusFail,
+				Detail: "Permiso denegado (EACCES)",
+			},
+		},
+		Steps: []RemediationStep{
+			{
+				Title:   "Instalar ChmodBPF",
+				Detail:  "Configura el grupo access_bpf y los permisos de /dev/bpf* al arrancar.",
+				Command: "brew install --cask wireshark-chmodbpf",
+				URL:     "https://www.wireshark.org/download.html",
+			},
+		},
+		Interfaces: []string{"en0"},
+	}
+
+	raw, err := json.Marshal(original)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+
+	var decoded CapturePreflight
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+
+	if !reflect.DeepEqual(original, decoded) {
+		t.Fatalf("preflight round-trip mismatch:\noriginal: %+v\ndecoded:  %+v", original, decoded)
+	}
+}

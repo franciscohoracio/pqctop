@@ -38,6 +38,8 @@ func TestStaticAssetsEmbeddedAndCSPCompliant(t *testing.T) {
 		"QUIC",
 		"Windows",
 		"access_bpf",
+		"ChmodBPF",
+		"Reiniciar la aplicación",
 		"setcap cap_net_raw+ep",
 		"Npcap",
 		"sin acceso",
@@ -58,7 +60,66 @@ func TestStaticAssetsEmbeddedAndCSPCompliant(t *testing.T) {
 	}
 
 	cssBytes, _ := fs.ReadFile(static, "styles.css")
-	if !strings.Contains(string(cssBytes), "prefers-color-scheme: dark") {
+	css := string(cssBytes)
+	if !strings.Contains(css, "prefers-color-scheme: dark") {
 		t.Errorf("styles.css missing dark mode media query")
+	}
+
+	jsBytes, _ := fs.ReadFile(static, "app.js")
+	js := string(jsBytes)
+
+	// Verify app icons, system component grouping, and detail path copy elements exist and stay CSP-compliant.
+	for _, requiredHTML := range []string{
+		"apps-table",
+		"detail-icon",
+		"detail-sys-tag",
+		"detail-path-box",
+		"detail-path",
+		"detail-copy-path",
+	} {
+		if !strings.Contains(html, requiredHTML) {
+			t.Errorf("index.html missing required element/class %q", requiredHTML)
+		}
+	}
+
+	for _, requiredCSS := range []string{
+		".app-icon",
+		".app-avatar-0",
+		".app-avatar-7",
+		".app-identity",
+		".app-name",
+		".sys-tag",
+		".group-divider-row",
+		".group-toggle",
+		".detail-path-box",
+		".preflight-list",
+		".preflight-item",
+		".remediation-cmd-box",
+	} {
+		if !strings.Contains(css, requiredCSS) {
+			t.Errorf("styles.css missing required selector %q", requiredCSS)
+		}
+	}
+
+	for _, requiredJS := range []string{
+		"makeAppIcon",
+		"Componentes del sistema",
+		"systemAppsCollapsed",
+		"detail-copy-path",
+		"Copiado ✓",
+		"CheckCaptureReadiness",
+		"/api/capture/preflight",
+		"Verificar de nuevo",
+	} {
+		if !strings.Contains(js, requiredJS) {
+			t.Errorf("app.js missing required feature marker %q", requiredJS)
+		}
+	}
+
+	// Ensure app.js stays compliant with CSP default-src 'self' (no data: image URIs or inline style attributes).
+	for _, forbiddenJS := range []string{"data:image/", "setAttribute(\"style\"", "setAttribute('style'"} {
+		if strings.Contains(js, forbiddenJS) {
+			t.Errorf("app.js contains CSP-violating %q", forbiddenJS)
+		}
 	}
 }

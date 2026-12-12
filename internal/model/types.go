@@ -37,6 +37,41 @@ type CaptureStatus struct {
 	CPUWarningMsg string       `json:"cpu_warning_msg,omitempty"`
 }
 
+// PreflightCheckStatus represents the outcome of a single OS capture readiness check.
+type PreflightCheckStatus string
+
+const (
+	PreflightStatusOK   PreflightCheckStatus = "ok"
+	PreflightStatusWarn PreflightCheckStatus = "warn"
+	PreflightStatusFail PreflightCheckStatus = "fail"
+)
+
+// PreflightCheck describes one read-only OS requirement check for passive handshake capture.
+type PreflightCheck struct {
+	ID     string               `json:"id"`
+	Label  string               `json:"label"`
+	Status PreflightCheckStatus `json:"status"`
+	Detail string               `json:"detail"`
+}
+
+// RemediationStep provides an actionable, copyable step for granting capture permission.
+type RemediationStep struct {
+	Title   string `json:"title"`
+	Detail  string `json:"detail"`
+	Command string `json:"command,omitempty"`
+	URL     string `json:"url,omitempty"`
+}
+
+// CapturePreflight holds the structured result of a read-only OS capture readiness check.
+type CapturePreflight struct {
+	OS         string            `json:"os"`
+	Ready      bool              `json:"ready"`
+	Summary    string            `json:"summary"`
+	Checks     []PreflightCheck  `json:"checks"`
+	Steps      []RemediationStep `json:"steps,omitempty"`
+	Interfaces []string          `json:"interfaces,omitempty"`
+}
+
 // ServerState classifies the PQC posture of a remote destination.
 type ServerState string
 
@@ -290,6 +325,7 @@ type Connection struct {
 type AppSummary struct {
 	AppName          string           `json:"app_name"`
 	Executable       string           `json:"executable,omitempty"`
+	IsSystem         bool             `json:"is_system,omitempty"`
 	Client           ClientCapability `json:"client"`
 	DestinationCount int              `json:"destination_count"`
 	WorstVerdict     Verdict          `json:"worst_verdict"`

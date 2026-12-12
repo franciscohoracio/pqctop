@@ -28,9 +28,12 @@
   const state = {
     snapshot: { capture: { state: "desactivada" }, summary: {}, apps: [], connections: [] },
     captureStatus: { state: "desactivada" },
+    capturePreflight: null,
+    captureModalMode: "ready",
     captureConsentGiven: false,
     activeTab: "apps",
     selectedAppKey: null,
+    systemAppsCollapsed: false,
     connSearch: "",
     connFilter: "all",
     probeHistory: [],
@@ -48,6 +51,198 @@
 
   function clear(node) {
     while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  // Universal 3-tier CSP-safe SVG icons (macOS, Windows, Linux)
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  function svgEl(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, String(v));
+      }
+    }
+    return node;
+  }
+
+  function buildSvgIcon(shapes) {
+    const svg = svgEl("svg", {
+      viewBox: "0 0 24 24",
+      width: "16",
+      height: "16",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "1.9",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    });
+    for (const s of shapes) {
+      svg.appendChild(svgEl(s.tag, s.attrs));
+    }
+    return svg;
+  }
+
+  const ICON_SHAPES = {
+    chrome: [
+      { tag: "circle", attrs: { cx: 12, cy: 12, r: 9 } },
+      { tag: "circle", attrs: { cx: 12, cy: 12, r: 3.5 } },
+      { tag: "line", attrs: { x1: 12, y1: 8.5, x2: 20.2, y2: 8.5 } },
+      { tag: "line", attrs: { x1: 8.9, y1: 13.8, x2: 4.9, y2: 6.8 } },
+      { tag: "line", attrs: { x1: 15, y1: 13.8, x2: 11, y2: 20.8 } },
+    ],
+    edge: [
+      { tag: "path", attrs: { d: "M20 13a8 8 0 1 0-7.5 8c2.6 0 5-1.1 6.5-3" } },
+      { tag: "path", attrs: { d: "M6.5 14.5c1.5-2.5 4.2-4 7.5-4 2.2 0 4 .7 5.5 2" } },
+      { tag: "circle", attrs: { cx: 12.5, cy: 14.5, r: 2.5 } },
+    ],
+    firefox: [
+      { tag: "circle", attrs: { cx: 12, cy: 12, r: 9 } },
+      { tag: "path", attrs: { d: "M15.5 7.5c-2.5 0-4.5 1.8-4.5 4.2 0 2.1 1.6 3.8 3.7 3.8 1.5 0 2.8-.8 3.5-2" } },
+      { tag: "path", attrs: { d: "M8.5 7.5c-.8 1.5-1 3.3-.4 5.1.8 2.4 3 4.1 5.6 4.1" } },
+    ],
+    safari: [
+      { tag: "circle", attrs: { cx: 12, cy: 12, r: 9 } },
+      { tag: "polygon", attrs: { points: "16.2 7.8 14 14 7.8 16.2 10 10 16.2 7.8" } },
+    ],
+    ssh: [
+      { tag: "rect", attrs: { x: 4, y: 11, width: 16, height: 10, rx: 2 } },
+      { tag: "path", attrs: { d: "M8 11V7a4 4 0 0 1 8 0v4" } },
+      { tag: "path", attrs: { d: "M10 16l1.5 1.5L14 15" } },
+    ],
+    vscode: [
+      { tag: "path", attrs: { d: "M16.5 3.5L20 5.3v13.4l-3.5 1.8L7.5 12l9-8.5z" } },
+      { tag: "path", attrs: { d: "M4 8.5l3.5 3.5L4 15.5" } },
+    ],
+    slack: [
+      { tag: "line", attrs: { x1: 9, y1: 4, x2: 9, y2: 20 } },
+      { tag: "line", attrs: { x1: 15, y1: 4, x2: 15, y2: 20 } },
+      { tag: "line", attrs: { x1: 4, y1: 9, x2: 20, y2: 9 } },
+      { tag: "line", attrs: { x1: 4, y1: 15, x2: 20, y2: 15 } },
+    ],
+    discord: [
+      { tag: "path", attrs: { d: "M7.5 7.5c2.8-1 6.2-1 9 0l1.5 7.5c-1.8 1.3-3.5 1.8-4.5 1.8l-.8-1.5h-1.4l-.8 1.5c-1 0-2.7-.5-4.5-1.8l1.5-7.5z" } },
+      { tag: "circle", attrs: { cx: 10, cy: 12, r: 1 } },
+      { tag: "circle", attrs: { cx: 14, cy: 12, r: 1 } },
+    ],
+    docker: [
+      { tag: "rect", attrs: { x: 6, y: 9, width: 3, height: 3 } },
+      { tag: "rect", attrs: { x: 10, y: 9, width: 3, height: 3 } },
+      { tag: "rect", attrs: { x: 14, y: 9, width: 3, height: 3 } },
+      { tag: "rect", attrs: { x: 10, y: 5, width: 3, height: 3 } },
+      { tag: "path", attrs: { d: "M3 13h17c-.5 4-3.5 6-8.5 6S3.5 17 3 13z" } },
+    ],
+    git: [
+      { tag: "circle", attrs: { cx: 7, cy: 6, r: 2.2 } },
+      { tag: "circle", attrs: { cx: 7, cy: 18, r: 2.2 } },
+      { tag: "circle", attrs: { cx: 17, cy: 10, r: 2.2 } },
+      { tag: "line", attrs: { x1: 7, y1: 8.2, x2: 7, y2: 15.8 } },
+      { tag: "path", attrs: { d: "M17 12.2c0 3-2 4.5-10 4.5" } },
+    ],
+    curl: [
+      { tag: "path", attrs: { d: "M5 9h14" } },
+      { tag: "path", attrs: { d: "M15 5l4 4-4 4" } },
+      { tag: "path", attrs: { d: "M19 15H5" } },
+      { tag: "path", attrs: { d: "M9 11l-4 4 4 4" } },
+    ],
+    system: [
+      { tag: "rect", attrs: { x: 7, y: 7, width: 10, height: 10, rx: 2 } },
+      { tag: "rect", attrs: { x: 10, y: 10, width: 4, height: 4 } },
+      { tag: "line", attrs: { x1: 9, y1: 3, x2: 9, y2: 7 } },
+      { tag: "line", attrs: { x1: 15, y1: 3, x2: 15, y2: 7 } },
+      { tag: "line", attrs: { x1: 9, y1: 17, x2: 9, y2: 21 } },
+      { tag: "line", attrs: { x1: 15, y1: 17, x2: 15, y2: 21 } },
+      { tag: "line", attrs: { x1: 3, y1: 9, x2: 7, y2: 9 } },
+      { tag: "line", attrs: { x1: 3, y1: 15, x2: 7, y2: 15 } },
+      { tag: "line", attrs: { x1: 17, y1: 9, x2: 21, y2: 9 } },
+      { tag: "line", attrs: { x1: 17, y1: 15, x2: 21, y2: 15 } },
+    ],
+    browser: [
+      { tag: "circle", attrs: { cx: 12, cy: 12, r: 9 } },
+      { tag: "line", attrs: { x1: 3.5, y1: 12, x2: 20.5, y2: 12 } },
+      { tag: "path", attrs: { d: "M12 3a13.5 13.5 0 0 1 0 18a13.5 13.5 0 0 1 0-18z" } },
+    ],
+    cli: [
+      { tag: "rect", attrs: { x: 3, y: 4, width: 18, height: 16, rx: 2.5 } },
+      { tag: "polyline", attrs: { points: "7.5 10 10.5 12.5 7.5 15" } },
+      { tag: "line", attrs: { x1: 12.5, y1: 15, x2: 16.5, y2: 15 } },
+    ],
+  };
+
+  function execBaseName(execPath) {
+    if (!execPath) return "";
+    const parts = String(execPath).replace(/\\/g, "/").split("/");
+    return (parts[parts.length - 1] || "").toLowerCase();
+  }
+
+  function resolveKnownOrCategoryIcon(app) {
+    const name = String((app && app.app_name) || "").toLowerCase().trim();
+    const base = execBaseName(app && app.executable);
+    const combined = `${name} ${base}`;
+
+    // Tier 1: Known applications
+    if (combined.includes("chrome")) return { key: "chrome", cls: "app-icon-chrome" };
+    if (combined.includes("edge") || base === "msedge.exe" || base === "msedge") return { key: "edge", cls: "app-icon-edge" };
+    if (combined.includes("firefox")) return { key: "firefox", cls: "app-icon-firefox" };
+    if (name === "safari" || base === "safari") return { key: "safari", cls: "app-icon-safari" };
+    if (name === "openssh" || base === "ssh" || base === "ssh.exe") return { key: "ssh", cls: "app-icon-ssh" };
+    if (combined.includes("visual studio code") || base === "code" || base === "code.exe" || name === "code") return { key: "vscode", cls: "app-icon-vscode" };
+    if (combined.includes("slack")) return { key: "slack", cls: "app-icon-slack" };
+    if (combined.includes("discord")) return { key: "discord", cls: "app-icon-discord" };
+    if (combined.includes("docker")) return { key: "docker", cls: "app-icon-docker" };
+    if (name === "git" || base === "git" || base === "git.exe" || base.startsWith("git-remote-")) return { key: "git", cls: "app-icon-git" };
+    if (name === "curl" || base === "curl" || base === "curl.exe") return { key: "curl", cls: "app-icon-curl" };
+
+    // Tier 2: Categories (system, browser, CLI)
+    if (app && app.is_system) return { key: "system", cls: "app-icon-system" };
+    if (/(browser|webkit|chromium|brave|arc\b|vivaldi|opera|zen)/.test(combined)) {
+      return { key: "browser", cls: "app-icon-browser" };
+    }
+    if (/(wget|python|node|ruby|java|npm|pnpm|yarn|cargo|rustc|brew|telnet|openssl|scp|sftp|rsync|kubectl|helm|terraform|\bgo\b|\bgh\b|\bnc\b|ncat)/.test(combined)) {
+      return { key: "cli", cls: "app-icon-cli" };
+    }
+
+    return null;
+  }
+
+  function computeMonogram(appName) {
+    const raw = String(appName || "").trim();
+    if (!raw || raw.toLowerCase() === "sin acceso") return "?";
+    // For reverse-DNS identifiers (e.g. org.example.Tool), use the trailing segment.
+    let target = raw;
+    if (/^[a-z0-9-]+\.[a-z0-9-]+\./i.test(raw)) {
+      const segs = raw.split(".").filter(Boolean);
+      target = segs[segs.length - 1] || raw;
+    }
+    const words = target.split(/[\s._-]+/).filter(Boolean);
+    if (words.length >= 2) {
+      return (words[0][0] + words[1][0]).toUpperCase();
+    }
+    return target.slice(0, 2).toUpperCase();
+  }
+
+  function hashString(str) {
+    let h = 5381;
+    for (let i = 0; i < str.length; i++) {
+      h = ((h << 5) + h) ^ str.charCodeAt(i);
+    }
+    return Math.abs(h);
+  }
+
+  function makeAppIcon(app) {
+    const match = resolveKnownOrCategoryIcon(app);
+    if (match && ICON_SHAPES[match.key]) {
+      const box = el("span", `app-icon ${match.cls}`);
+      box.setAttribute("aria-hidden", "true");
+      box.appendChild(buildSvgIcon(ICON_SHAPES[match.key]));
+      return box;
+    }
+    const name = String((app && app.app_name) || "");
+    const paletteIdx = hashString(name.toLowerCase()) % 8;
+    const box = el("span", `app-icon app-avatar app-avatar-${paletteIdx}`, computeMonogram(name));
+    box.setAttribute("aria-hidden", "true");
+    return box;
   }
 
   function formatPercent(val) {
@@ -274,47 +469,232 @@
     }
   }
 
-  function openCaptureModal(mode) {
+  async function fetchCapturePreflight() {
+    try {
+      if (isDesktopMode() && typeof window.go.main.DesktopApp.CheckCaptureReadiness === "function") {
+        const res = await window.go.main.DesktopApp.CheckCaptureReadiness();
+        if (res && typeof res.ready === "boolean") {
+          state.capturePreflight = res;
+          return res;
+        }
+      } else {
+        const resp = await fetch("/api/capture/preflight", { credentials: "same-origin" });
+        const res = await resp.json();
+        if (res && typeof res.ready === "boolean") {
+          state.capturePreflight = res;
+          return res;
+        }
+      }
+    } catch (err) {
+      const fallback = {
+        os: "",
+        ready: false,
+        summary: "No se pudo verificar los requisitos del sistema operativo.",
+        checks: [
+          {
+            id: "preflight_error",
+            label: "Verificación previa",
+            status: "fail",
+            detail: String(err),
+          },
+        ],
+        steps: [],
+      };
+      state.capturePreflight = fallback;
+      return fallback;
+    }
+
+    const fallback = {
+      os: "",
+      ready: false,
+      summary: "El diagnóstico previo no devolvió un resultado válido.",
+      checks: [],
+      steps: [],
+    };
+    state.capturePreflight = fallback;
+    return fallback;
+  }
+
+  function preflightIconGlyph(status) {
+    if (status === "ok") return "✓";
+    if (status === "warn") return "!";
+    return "✕";
+  }
+
+  function buildPreflightChecklist(checks) {
+    const list = el("ul", "preflight-list");
+    for (const ch of checks || []) {
+      const status = ch.status === "ok" || ch.status === "warn" ? ch.status : "fail";
+      const item = el("li", `preflight-item preflight-${status}`);
+      const icon = el("span", "preflight-icon", preflightIconGlyph(status));
+      icon.setAttribute("aria-hidden", "true");
+      item.appendChild(icon);
+
+      const textCol = el("div", "preflight-text");
+      textCol.appendChild(el("strong", "", ch.label || ch.id || "Requisito"));
+      if (ch.detail) {
+        textCol.appendChild(el("span", "preflight-detail", ch.detail));
+      }
+      item.appendChild(textCol);
+      list.appendChild(item);
+    }
+    return list;
+  }
+
+  function buildRemediationSteps(steps) {
+    const list = el("ol", "remediation-list");
+    for (const step of steps || []) {
+      const li = el("li", "remediation-step");
+      const wrap = el("div", "remediation-step-content");
+      wrap.appendChild(el("strong", "", step.title || "Paso"));
+      if (step.detail) {
+        wrap.appendChild(el("p", "remediation-detail", step.detail));
+      }
+      if (step.command) {
+        const cmdBox = el("div", "remediation-cmd-box");
+        cmdBox.appendChild(el("code", "remediation-cmd", step.command));
+        const copyBtn = el("button", "btn btn-secondary btn-small", "Copiar");
+        copyBtn.type = "button";
+        copyBtn.addEventListener("click", async () => {
+          const ok = await copyTextToClipboard(step.command);
+          copyBtn.textContent = ok ? "Copiado ✓" : "No disponible";
+          window.setTimeout(() => {
+            copyBtn.textContent = "Copiar";
+          }, 1800);
+        });
+        cmdBox.appendChild(copyBtn);
+        wrap.appendChild(cmdBox);
+      }
+      if (step.url) {
+        const link = el("a", "remediation-link", step.url);
+        link.href = step.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        wrap.appendChild(link);
+      }
+      li.appendChild(wrap);
+      list.appendChild(li);
+    }
+    return list;
+  }
+
+  function renderCaptureModal(mode, pf, extraNote) {
     const modal = document.getElementById("capture-modal");
     const title = document.getElementById("capture-modal-title");
     const body = document.getElementById("capture-modal-body");
+    const cancelBtn = document.getElementById("capture-modal-cancel");
     const confirmBtn = document.getElementById("capture-modal-confirm");
     clear(body);
 
-    const st = state.captureStatus || {};
-    if (mode === "unavailable") {
-      title.textContent = "Captura pasiva no disponible";
-      body.appendChild(el("p", "", `Motivo: ${st.reason || "el sistema operativo no concedió permiso de captura."}`));
-      if (st.instructions) {
-        body.appendChild(el("p", "", "Cómo conceder el permiso en este sistema operativo (pqc-monitor no ejecuta comandos privilegiados):"));
-        body.appendChild(el("pre", "", st.instructions));
-      }
-      confirmBtn.textContent = "Reintentar";
-    } else {
-      title.textContent = "Activar captura pasiva de handshakes";
-      const p1 = el("p");
-      p1.appendChild(el("strong", "", "Qué metadatos se leen: "));
-      p1.appendChild(document.createTextNode("únicamente ClientHello y ServerHello de TLS, mensajes KEXINIT de SSH y paquetes Initial de QUIC para confirmar el grupo negociado, el SNI y detectar posibles downgrades."));
-      body.appendChild(p1);
+    state.captureModalMode = mode;
+    confirmBtn.disabled = false;
 
-      const p2 = el("p");
-      p2.appendChild(el("strong", "", "Privacidad garantizada: "));
-      p2.appendChild(document.createTextNode("el tráfico de aplicación nunca se descifra ni se inspecciona, y nunca se escriben paquetes ni archivos pcap en disco. Los búferes viven solo en memoria (máx. 16 KiB por flujo, expiran en 10 s)."));
-      body.appendChild(p2);
-
-      const p3 = el("p");
-      p3.appendChild(el("strong", "", "Sin elevación de privilegios: "));
-      p3.appendChild(document.createTextNode("pqc-monitor usa solo los permisos que tu usuario ya tenga (access_bpf en macOS, cap_net_raw en Linux o Npcap sin restricción en Windows)."));
-      body.appendChild(p3);
-
-      confirmBtn.textContent = "Entiendo, activar captura";
+    if (mode === "loading") {
+      title.textContent = "Verificando requisitos de captura…";
+      body.appendChild(
+        el("p", "", "Comprobando permisos y capacidades del sistema operativo en modo de solo lectura (sin pedir privilegios)…")
+      );
+      cancelBtn.textContent = "Cancelar";
+      confirmBtn.textContent = "Verificando…";
+      confirmBtn.disabled = true;
+      modal.classList.remove("hidden");
+      return;
     }
 
+    if (mode === "diagnostics") {
+      title.textContent = "Requisitos de captura en este sistema operativo";
+      const summaryText = (pf && pf.summary) ||
+        (state.captureStatus && state.captureStatus.reason) ||
+        "El sistema operativo aún no cumple los requisitos para activar la captura pasiva.";
+      body.appendChild(el("div", "preflight-summary preflight-summary-fail", summaryText));
+
+      if (pf && Array.isArray(pf.checks) && pf.checks.length > 0) {
+        body.appendChild(el("h4", "preflight-section-title", "Estado de requisitos"));
+        body.appendChild(buildPreflightChecklist(pf.checks));
+      }
+
+      if (pf && Array.isArray(pf.steps) && pf.steps.length > 0) {
+        body.appendChild(el("h4", "preflight-section-title", "Cómo habilitar la captura"));
+        body.appendChild(buildRemediationSteps(pf.steps));
+      } else if (state.captureStatus && state.captureStatus.instructions) {
+        body.appendChild(el("pre", "", state.captureStatus.instructions));
+      }
+
+      const noteText = extraNote ||
+        "pqc-monitor nunca ejecuta comandos privilegiados automáticamente. Cuando termines los pasos, pulsa «Verificar de nuevo».";
+      body.appendChild(el("p", "preflight-note", noteText));
+
+      cancelBtn.textContent = "Cerrar";
+      confirmBtn.textContent = "Verificar de nuevo";
+      modal.classList.remove("hidden");
+      return;
+    }
+
+    // Mode "ready": OS checks passed; show privacy notice + green checklist + activate action.
+    title.textContent = "Activar captura pasiva de handshakes";
+    if (pf && pf.summary) {
+      body.appendChild(el("div", "preflight-summary preflight-summary-ok", `✓ ${pf.summary}`));
+    }
+    if (pf && Array.isArray(pf.checks) && pf.checks.length > 0) {
+      body.appendChild(buildPreflightChecklist(pf.checks));
+    }
+
+    const p1 = el("p");
+    p1.appendChild(el("strong", "", "Qué metadatos se leen: "));
+    p1.appendChild(
+      document.createTextNode(
+        "únicamente ClientHello y ServerHello de TLS, mensajes KEXINIT de SSH y paquetes Initial de QUIC para confirmar el grupo negociado, el SNI y detectar posibles downgrades."
+      )
+    );
+    body.appendChild(p1);
+
+    const p2 = el("p");
+    p2.appendChild(el("strong", "", "Privacidad garantizada: "));
+    p2.appendChild(
+      document.createTextNode(
+        "el tráfico de aplicación nunca se descifra ni se inspecciona, y nunca se escriben paquetes ni archivos pcap en disco. Los búferes viven solo en memoria (máx. 16 KiB por flujo, expiran en 10 s)."
+      )
+    );
+    body.appendChild(p2);
+
+    const p3 = el("p");
+    p3.appendChild(el("strong", "", "Conexiones ya abiertas: "));
+    p3.appendChild(
+      document.createTextNode(
+        "la captura solo observa handshakes nuevos. Si una app ya tenía conexiones abiertas, reiniciarla normalmente provocará nuevos handshakes para marcarla como observada."
+      )
+    );
+    body.appendChild(p3);
+
+    cancelBtn.textContent = "Cancelar";
+    confirmBtn.textContent = state.captureConsentGiven ? "Activar captura" : "Entiendo, activar captura";
     modal.classList.remove("hidden");
   }
 
   function closeCaptureModal() {
     document.getElementById("capture-modal").classList.add("hidden");
+  }
+
+  async function openCapturePreflightFlow(allowSilentActivate) {
+    const toggleBtn = document.getElementById("capture-toggle");
+    toggleBtn.disabled = true;
+    try {
+      if (!allowSilentActivate) {
+        renderCaptureModal("loading", null);
+      }
+      const pf = await fetchCapturePreflight();
+      if (pf.ready) {
+        if (allowSilentActivate && state.captureConsentGiven) {
+          await applySetCapture(true);
+          return;
+        }
+        renderCaptureModal("ready", pf);
+      } else {
+        renderCaptureModal("diagnostics", pf);
+      }
+    } finally {
+      toggleBtn.disabled = false;
+    }
   }
 
   async function applySetCapture(enabled) {
@@ -337,7 +717,8 @@
         state.captureStatus = st;
         renderCaptureStatus();
         if (enabled && st.state === "no-disponible") {
-          openCaptureModal("unavailable");
+          const pf = await fetchCapturePreflight();
+          renderCaptureModal("diagnostics", pf);
         }
       }
     } catch (err) {
@@ -386,6 +767,91 @@
     return bar;
   }
 
+  function buildAppRow(app) {
+    const key = appKeyOf(app);
+    const tr = el("tr", app.is_system ? "clickable system-app-row" : "clickable");
+    if (state.selectedAppKey === key) tr.classList.add("selected");
+
+    tr.addEventListener("click", () => {
+      state.selectedAppKey = state.selectedAppKey === key ? null : key;
+      renderApps();
+    });
+
+    const tdApp = el("td", "app-cell");
+    const identity = el("div", "app-identity");
+    identity.appendChild(makeAppIcon(app));
+
+    const nameText = app.app_name || "sin acceso";
+    const nameEl = el("span", "app-name", nameText);
+    identity.appendChild(nameEl);
+
+    if (app.is_system) {
+      identity.appendChild(el("span", "sys-tag", "Sistema"));
+    }
+
+    identity.title = app.executable ? `${nameText}\n${app.executable}` : nameText;
+    tdApp.appendChild(identity);
+    tr.appendChild(tdApp);
+
+    const ver = (app.client && app.client.version) || "—";
+    tr.appendChild(el("td", "mono col-version", ver));
+
+    const tdClient = el("td");
+    tdClient.appendChild(makeClientChip(app.client));
+    tr.appendChild(tdClient);
+
+    tr.appendChild(el("td", "mono col-dests", String(app.destination_count || 0)));
+
+    const tdBar = el("td");
+    tdBar.appendChild(makeVerdictBar(app.verdict_counts, app.destination_count));
+    tr.appendChild(tdBar);
+
+    const tdVerdict = el("td");
+    tdVerdict.appendChild(makeVerdictBadge(app.worst_verdict, false));
+    tr.appendChild(tdVerdict);
+
+    tr.appendChild(el("td", "col-action", app.action || "—"));
+    return tr;
+  }
+
+  function buildSystemDividerRow(count) {
+    const tr = el("tr", "group-divider-row");
+    const td = el("td", "group-divider-cell");
+    td.colSpan = 7;
+
+    const expanded = !state.systemAppsCollapsed;
+    const btn = el("button", "group-toggle");
+    btn.type = "button";
+    btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+
+    const chevron = svgEl("svg", {
+      viewBox: "0 0 16 16",
+      width: "14",
+      height: "14",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+      class: expanded ? "group-chevron expanded" : "group-chevron",
+    });
+    chevron.appendChild(svgEl("polyline", { points: "6 4 10 8 6 12" }));
+
+    btn.appendChild(chevron);
+    btn.appendChild(el("span", "group-toggle-label", "Componentes del sistema"));
+    btn.appendChild(el("span", "group-count", String(count)));
+
+    btn.addEventListener("click", () => {
+      state.systemAppsCollapsed = !state.systemAppsCollapsed;
+      renderApps();
+    });
+
+    td.appendChild(btn);
+    tr.appendChild(td);
+    return tr;
+  }
+
   function renderApps() {
     const tbody = document.getElementById("apps-tbody");
     clear(tbody);
@@ -401,42 +867,27 @@
       return;
     }
 
+    const userApps = [];
+    const systemApps = [];
     for (const app of apps) {
-      const key = appKeyOf(app);
-      const tr = el("tr", "clickable");
-      if (state.selectedAppKey === key) tr.classList.add("selected");
-
-      tr.addEventListener("click", () => {
-        state.selectedAppKey = state.selectedAppKey === key ? null : key;
-        renderApps();
-      });
-
-      const tdApp = el("td");
-      tdApp.appendChild(el("strong", "", app.app_name || "sin acceso"));
-      if (app.executable) {
-        tdApp.appendChild(el("div", "muted mono", app.executable));
+      if (app.is_system) {
+        systemApps.push(app);
+      } else {
+        userApps.push(app);
       }
-      tr.appendChild(tdApp);
+    }
 
-      const ver = (app.client && app.client.version) || "—";
-      tr.appendChild(el("td", "mono", ver));
+    for (const app of userApps) {
+      tbody.appendChild(buildAppRow(app));
+    }
 
-      const tdClient = el("td");
-      tdClient.appendChild(makeClientChip(app.client));
-      tr.appendChild(tdClient);
-
-      tr.appendChild(el("td", "mono", String(app.destination_count || 0)));
-
-      const tdBar = el("td");
-      tdBar.appendChild(makeVerdictBar(app.verdict_counts, app.destination_count));
-      tr.appendChild(tdBar);
-
-      const tdVerdict = el("td");
-      tdVerdict.appendChild(makeVerdictBadge(app.worst_verdict, false));
-      tr.appendChild(tdVerdict);
-
-      tr.appendChild(el("td", "", app.action || "—"));
-      tbody.appendChild(tr);
+    if (systemApps.length > 0) {
+      tbody.appendChild(buildSystemDividerRow(systemApps.length));
+      if (!state.systemAppsCollapsed) {
+        for (const app of systemApps) {
+          tbody.appendChild(buildAppRow(app));
+        }
+      }
     }
 
     renderAppDetail();
@@ -466,12 +917,44 @@
     drawer.classList.remove("hidden");
     layout.classList.add("with-detail");
 
+    const iconSlot = document.getElementById("detail-icon");
+    if (iconSlot) {
+      clear(iconSlot);
+      iconSlot.appendChild(makeAppIcon(app));
+    }
+
     document.getElementById("detail-title").textContent = app.app_name || "Aplicación";
+
+    const sysTag = document.getElementById("detail-sys-tag");
+    if (sysTag) {
+      sysTag.classList.toggle("hidden", !app.is_system);
+    }
+
     const metaParts = [];
     if (app.client && app.client.version) metaParts.push(`v${app.client.version}`);
     if (app.client && app.client.source) metaParts.push(`Fuente cliente: ${app.client.source}`);
-    if (app.executable) metaParts.push(app.executable);
-    document.getElementById("detail-meta").textContent = metaParts.join(" · ");
+    if (app.client && app.client.support) metaParts.push(`Capacidad: ${app.client.support}`);
+    document.getElementById("detail-meta").textContent = metaParts.join(" · ") || "Sin metadatos adicionales";
+
+    const pathBox = document.getElementById("detail-path-box");
+    const pathEl = document.getElementById("detail-path");
+    const copyBtn = document.getElementById("detail-copy-path");
+    if (pathBox && pathEl) {
+      if (app.executable) {
+        pathEl.textContent = app.executable;
+        pathBox.classList.remove("hidden");
+        if (copyBtn) {
+          copyBtn.dataset.copyValue = app.executable;
+          copyBtn.textContent = "Copiar";
+        }
+      } else {
+        pathEl.textContent = "";
+        pathBox.classList.add("hidden");
+        if (copyBtn) {
+          copyBtn.dataset.copyValue = "";
+        }
+      }
+    }
 
     const conns = (state.snapshot.connections || []).filter((c) => {
       if (app.executable && c.executable) return c.executable === app.executable;
@@ -843,6 +1326,32 @@
     };
   }
 
+  async function copyTextToClipboard(text) {
+    if (!text) return false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {
+        // Fall back to execCommand below.
+      }
+    }
+    try {
+      const ta = el("textarea", "sr-copy-area");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let copyPathResetTimer = null;
+
   // Wire UI events
   function initEvents() {
     document.querySelectorAll(".tab").forEach((btn) => {
@@ -853,6 +1362,20 @@
       state.selectedAppKey = null;
       renderApps();
     });
+
+    const copyPathBtn = document.getElementById("detail-copy-path");
+    if (copyPathBtn) {
+      copyPathBtn.addEventListener("click", async () => {
+        const val = copyPathBtn.dataset.copyValue || "";
+        if (!val) return;
+        const ok = await copyTextToClipboard(val);
+        copyPathBtn.textContent = ok ? "Copiado ✓" : "No disponible";
+        if (copyPathResetTimer) window.clearTimeout(copyPathResetTimer);
+        copyPathResetTimer = window.setTimeout(() => {
+          copyPathBtn.textContent = "Copiar";
+        }, 1800);
+      });
+    }
 
     document.getElementById("conn-search").addEventListener("input", (ev) => {
       state.connSearch = ev.target.value;
@@ -869,30 +1392,41 @@
       });
     });
 
-    // Capture toggle & consent modal
+    // Capture toggle & preflight / consent modal
     document.getElementById("capture-toggle").addEventListener("click", () => {
       const cur = (state.captureStatus && state.captureStatus.state) || "desactivada";
       if (cur === "activa") {
         applySetCapture(false);
         return;
       }
-      if (cur === "no-disponible") {
-        openCaptureModal("unavailable");
-        return;
-      }
-      if (!state.captureConsentGiven) {
-        openCaptureModal("consent");
-        return;
-      }
-      applySetCapture(true);
+      const allowSilent = cur === "desactivada" && state.captureConsentGiven;
+      openCapturePreflightFlow(allowSilent);
     });
 
     document.getElementById("capture-modal-close").addEventListener("click", closeCaptureModal);
     document.getElementById("capture-modal-cancel").addEventListener("click", closeCaptureModal);
-    document.getElementById("capture-modal-confirm").addEventListener("click", () => {
-      state.captureConsentGiven = true;
-      closeCaptureModal();
-      applySetCapture(true);
+    document.getElementById("capture-modal-confirm").addEventListener("click", async () => {
+      if (state.captureModalMode === "diagnostics") {
+        const confirmBtn = document.getElementById("capture-modal-confirm");
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = "Verificando…";
+        const pf = await fetchCapturePreflight();
+        if (pf.ready) {
+          renderCaptureModal("ready", pf);
+        } else {
+          renderCaptureModal(
+            "diagnostics",
+            pf,
+            "Verificado de nuevo: aún faltan requisitos pendientes. Si acabas de añadir tu usuario a un grupo o aplicar setcap, recuerda reiniciar sesión o reabrir pqc-monitor."
+          );
+        }
+        return;
+      }
+      if (state.captureModalMode === "ready") {
+        state.captureConsentGiven = true;
+        closeCaptureModal();
+        applySetCapture(true);
+      }
     });
 
     document.querySelectorAll("[data-export]").forEach((btn) => {

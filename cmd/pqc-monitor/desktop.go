@@ -140,6 +140,14 @@ func (a *DesktopApp) SetCapture(enabled bool) (model.CaptureStatus, error) {
 	return st, nil
 }
 
+// CheckCaptureReadiness runs a read-only preflight check of OS passive capture requirements.
+func (a *DesktopApp) CheckCaptureReadiness() model.CapturePreflight {
+	if a.coord == nil {
+		return capture.CheckPreflight()
+	}
+	return a.coord.CheckCaptureReadiness()
+}
+
 // ProbeHost performs an on-demand manual TLS or SSH probe ignoring the cache.
 func (a *DesktopApp) ProbeHost(target string) (model.ProbeResult, error) {
 	return a.ProbeHostWithTransport(target, model.TransportTCP)

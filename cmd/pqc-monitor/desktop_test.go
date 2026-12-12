@@ -206,6 +206,50 @@ func TestDesktopAppProbeHost(t *testing.T) {
 	}
 }
 
+func TestDesktopAppCheckCaptureReadiness(t *testing.T) {
+	makeApp := func(res model.CapturePreflight) *DesktopApp {
+		st := store.New(store.WithDebounce(20 * time.Millisecond))
+		capMgr := capture.NewManager(capture.ManagerConfig{
+			PreflightFunc: func() model.CapturePreflight { return res },
+		})
+		coord := newCoordinator(nil, nil, nil, nil, st).withCapture(capMgr)
+		return &DesktopApp{st: st, coord: coord}
+	}
+
+	appReady := makeApp(model.CapturePreflight{
+		OS:      "darwin",
+		Ready:   true,
+		Summary: "Listo para capturar",
+		Checks: []model.PreflightCheck{
+			{ID: "bpf_open", Label: "BPF", Status: model.PreflightStatusOK, Detail: "ok"},
+		},
+	})
+	defer appReady.shutdown(context.Background())
+
+	gotReady := appReady.CheckCaptureReadiness()
+	if !gotReady.Ready || gotReady.OS != "darwin" || len(gotReady.Checks) != 1 {
+		t.Fatalf("CheckCaptureReadiness ready = %+v, want ready=true", gotReady)
+	}
+
+	appNotReady := makeApp(model.CapturePreflight{
+		OS:      "linux",
+		Ready:   false,
+		Summary: "Falta CAP_NET_RAW",
+		Checks: []model.PreflightCheck{
+			{ID: "cap_net_raw", Label: "CAP_NET_RAW", Status: model.PreflightStatusFail, Detail: "ausente"},
+		},
+		Steps: []model.RemediationStep{
+			{Title: "Aplicar setcap", Detail: "Ejecuta en terminal", Command: "sudo setcap cap_net_raw+ep /usr/bin/pqc-monitor"},
+		},
+	})
+	defer appNotReady.shutdown(context.Background())
+
+	gotNotReady := appNotReady.CheckCaptureReadiness()
+	if gotNotReady.Ready || gotNotReady.OS != "linux" || len(gotNotReady.Steps) != 1 {
+		t.Fatalf("CheckCaptureReadiness not ready = %+v, want ready=false with steps", gotNotReady)
+	}
+}
+
 func TestDesktopAppSaveExport(t *testing.T) {
 	origDialog := wailsSaveFileDialog
 	defer func() { wailsSaveFileDialog = origDialog }()

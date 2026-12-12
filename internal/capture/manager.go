@@ -41,13 +41,14 @@ type SourceFactory func(cfg ManagerConfig) ([]Source, error)
 
 // ManagerConfig configures the passive capture manager.
 type ManagerConfig struct {
-	TLSPorts           []uint16
-	SSHPorts           []uint16
-	QUICPorts          []uint16
-	FlowTimeout        time.Duration
-	CPUWarningPktRate  float64
-	SourceFactory      SourceFactory
-	Clock              func() time.Time
+	TLSPorts          []uint16
+	SSHPorts          []uint16
+	QUICPorts         []uint16
+	FlowTimeout       time.Duration
+	CPUWarningPktRate float64
+	SourceFactory     SourceFactory
+	PreflightFunc     func() model.CapturePreflight
+	Clock             func() time.Time
 }
 
 // UnavailableError carries a user-facing reason and OS-specific permission instructions.
@@ -96,6 +97,9 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.SourceFactory == nil {
 		cfg.SourceFactory = defaultOpenSources
 	}
+	if cfg.PreflightFunc == nil {
+		cfg.PreflightFunc = CheckPreflight
+	}
 	return &Manager{
 		cfg: cfg,
 		now: cfg.Clock,
@@ -128,6 +132,14 @@ func (m *Manager) Status() model.CaptureStatus {
 		cp.Interfaces = append([]string(nil), m.status.Interfaces...)
 	}
 	return cp
+}
+
+// Preflight performs a read-only OS capture readiness check without elevating privileges.
+func (m *Manager) Preflight() model.CapturePreflight {
+	if m == nil || m.cfg.PreflightFunc == nil {
+		return CheckPreflight()
+	}
+	return m.cfg.PreflightFunc()
 }
 
 // Start opens OS capture sources (using existing permissions only, never elevating) and

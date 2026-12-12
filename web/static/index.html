@@ -84,16 +84,16 @@
               <span class="panel-note">Haz clic en una app para ver sus destinos</span>
             </div>
             <div class="table-wrap">
-              <table class="data-table" aria-label="Aplicaciones">
+              <table class="data-table apps-table" aria-label="Aplicaciones">
                 <thead>
                   <tr>
-                    <th>Aplicación</th>
-                    <th>Versión</th>
-                    <th>Capacidad cliente</th>
-                    <th>Destinos</th>
-                    <th>Distribución</th>
-                    <th>Peor veredicto</th>
-                    <th>Acción recomendada</th>
+                    <th class="col-app">Aplicación</th>
+                    <th class="col-version">Versión</th>
+                    <th class="col-client">Capacidad cliente</th>
+                    <th class="col-dests">Destinos</th>
+                    <th class="col-dist">Distribución</th>
+                    <th class="col-verdict">Peor veredicto</th>
+                    <th class="col-action">Acción recomendada</th>
                   </tr>
                 </thead>
                 <tbody id="apps-tbody">
@@ -105,11 +105,24 @@
 
           <aside id="app-detail" class="detail-drawer hidden" aria-label="Detalle de aplicación">
             <div class="detail-header">
-              <div>
-                <h3 id="detail-title">Aplicación</h3>
-                <p id="detail-meta" class="detail-meta"></p>
+              <div class="detail-heading">
+                <div id="detail-icon" class="detail-icon-slot" aria-hidden="true"></div>
+                <div class="detail-title-col">
+                  <div class="detail-title-row">
+                    <h3 id="detail-title">Aplicación</h3>
+                    <span id="detail-sys-tag" class="sys-tag hidden">Sistema</span>
+                  </div>
+                  <p id="detail-meta" class="detail-meta"></p>
+                </div>
               </div>
               <button type="button" id="detail-close" class="btn-icon" aria-label="Cerrar panel">✕</button>
+            </div>
+            <div id="detail-path-box" class="detail-path-box hidden">
+              <div class="detail-path-top">
+                <span class="detail-path-label">Ejecutable</span>
+                <button type="button" id="detail-copy-path" class="btn btn-secondary btn-small">Copiar</button>
+              </div>
+              <code id="detail-path" class="detail-path-value"></code>
             </div>
             <div id="detail-list" class="detail-list"></div>
           </aside>
@@ -223,6 +236,14 @@
                 nunca solicita elevación de privilegios.
               </li>
               <li>
+                <strong>Conexiones abiertas antes de activar la captura (reiniciar apps):</strong> la captura pasiva
+                solo puede observar <strong>handshakes nuevos</strong>. Si una aplicación ya tenía conexiones
+                establecidas antes de activar la captura, sus destinos seguirán como <code>estimada</code>
+                (<strong>Protegida (probable)</strong>). <strong>Reiniciar la aplicación</strong> (o cerrar y volver a
+                abrir sus conexiones) normalmente provoca nuevos handshakes y permite marcarla como
+                <code>observada</code> (<strong>Protegida (confirmada)</strong>).
+              </li>
+              <li>
                 <strong>QUIC / HTTP/3 (UDP):</strong> en macOS y Linux, <code>pqc-monitor</code> descubre las conexiones
                 QUIC leyendo sockets UDP conectados hacia los puertos QUIC configurados (443 por defecto) y las sondea
                 con un paquete <code>Initial</code> sin completar el handshake. En <strong>Windows</strong> la tabla UDP
@@ -249,16 +270,19 @@
 
           <article class="help-card help-card-wide">
             <h2>Cómo conceder permiso de captura por sistema operativo</h2>
-            <p class="panel-note">pqc-monitor nunca pide privilegios de administrador ni ejecuta estos comandos automáticamente.</p>
+            <p class="panel-note">pqc-monitor verifica automáticamente los requisitos de tu sistema al pulsar «Activar captura» y nunca pide privilegios de administrador ni ejecuta comandos privilegiados.</p>
             <ul class="help-list">
               <li>
-                <strong>macOS (<code>access_bpf</code>):</strong> añade tu usuario al grupo dueño de <code>/dev/bpf*</code>
-                (por ejemplo instalando <em>ChmodBPF</em> de Wireshark o ejecutando
-                <code>sudo dseditgroup -o edit -a $USER -t user access_bpf</code>) y reinicia la sesión.
+                <strong>macOS (<code>ChmodBPF</code> y <code>access_bpf</code>):</strong> instala <em>ChmodBPF</em>
+                (por ejemplo con <code>brew install --cask wireshark-chmodbpf</code> o el paquete oficial de Wireshark),
+                asegúrate de que tu usuario pertenezca al grupo <code>access_bpf</code>
+                (<code>sudo dseditgroup -o edit -a $USER -t user access_bpf</code>) y cierra sesión o reinicia el Mac
+                para que el grupo se active.
               </li>
               <li>
-                <strong>Linux (<code>cap_net_raw</code>):</strong> concede la capacidad solo al binario con
-                <code>sudo setcap cap_net_raw+ep $(which pqc-monitor)</code>.
+                <strong>Linux (<code>cap_net_raw</code>):</strong> concede la capacidad solo al binario ejecutando
+                <code>sudo setcap cap_net_raw+ep /ruta/al/binario/pqc-monitor</code> (el diagnóstico previo te ofrece
+                el comando exacto con la ruta real) y reinicia la aplicación.
               </li>
               <li>
                 <strong>Windows (Npcap):</strong> instala <a href="https://npcap.com" target="_blank" rel="noopener">Npcap</a>

@@ -404,10 +404,11 @@ func runLocalServerWithContext(ctx context.Context, cfg cliConfig, stdout, stder
 		SetCapture: func(enabled bool) model.CaptureStatus {
 			return coord.SetCapture(ctx, enabled)
 		},
-		ToolVersion: version,
-		Port:        boundPort,
-		Token:       token,
-		StaticFS:    web.StaticFS(),
+		CheckCaptureReadiness: coord.CheckCaptureReadiness,
+		ToolVersion:           version,
+		Port:                  boundPort,
+		Token:                 token,
+		StaticFS:              web.StaticFS(),
 	})
 
 	httpSrv := &http.Server{

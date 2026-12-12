@@ -69,6 +69,7 @@ func AggregateApps(conns []Connection) []AppSummary {
 		apps = append(apps, AppSummary{
 			AppName:          b.appName,
 			Executable:       b.executable,
+			IsSystem:         IsSystemComponent(b.appName, b.executable),
 			Client:           b.client,
 			DestinationCount: len(b.verdicts),
 			WorstVerdict:     worst,

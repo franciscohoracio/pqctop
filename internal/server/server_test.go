@@ -396,3 +396,59 @@ func TestAPICaptureTokenProtectedAndManualQUICAndCBOMExport(t *testing.T) {
 	}
 }
 
+func TestAPICapturePreflightAuthAndResponse(t *testing.T) {
+	st := store.New()
+	defer st.Close()
+
+	tok := "abcdef0123456789abcdef0123456789"
+	called := false
+	h := NewHandler(Config{
+		Store: st,
+		CheckCaptureReadiness: func() model.CapturePreflight {
+			called = true
+			return model.CapturePreflight{
+				OS:      "darwin",
+				Ready:   false,
+				Summary: "Falta ChmodBPF",
+				Checks: []model.PreflightCheck{
+					{ID: "bpf_open", Label: "Lectura /dev/bpf*", Status: model.PreflightStatusFail, Detail: "EACCES"},
+				},
+				Steps: []model.RemediationStep{
+					{Title: "Instalar ChmodBPF", Detail: "Usa Homebrew", Command: "brew install --cask wireshark-chmodbpf"},
+				},
+			}
+		},
+		Port:  8080,
+		Token: tok,
+	})
+
+	// 1. Unauthenticated request -> 401 without invoking preflight.
+	reqUnauth := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/capture/preflight", nil)
+	reqUnauth.Host = "127.0.0.1:8080"
+	recUnauth := httptest.NewRecorder()
+	h.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/capture/preflight unauth status = %d, want 401", recUnauth.Code)
+	}
+	if called {
+		t.Fatalf("CheckCaptureReadiness must not be called for unauthorized request")
+	}
+
+	// 2. Authenticated request -> 200 with structured preflight JSON.
+	reqAuth := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/capture/preflight", nil)
+	reqAuth.Host = "127.0.0.1:8080"
+	reqAuth.Header.Set("X-PQC-Token", tok)
+	recAuth := httptest.NewRecorder()
+	h.ServeHTTP(recAuth, reqAuth)
+	if recAuth.Code != http.StatusOK || !called {
+		t.Fatalf("GET /api/capture/preflight auth status=%d called=%v", recAuth.Code, called)
+	}
+	var got model.CapturePreflight
+	if err := json.NewDecoder(recAuth.Body).Decode(&got); err != nil {
+		t.Fatalf("decode preflight response: %v", err)
+	}
+	if got.OS != "darwin" || got.Ready || len(got.Checks) != 1 || len(got.Steps) != 1 {
+		t.Errorf("unexpected preflight response: %+v", got)
+	}
+}
+

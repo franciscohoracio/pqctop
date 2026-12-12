@@ -125,6 +125,14 @@ func (c *coordinator) CaptureStatus() model.CaptureStatus {
 	return model.CaptureStatus{State: model.CaptureStateDesactivada}
 }
 
+// CheckCaptureReadiness runs a read-only OS capture readiness check without elevating privileges.
+func (c *coordinator) CheckCaptureReadiness() model.CapturePreflight {
+	if c.captureMgr != nil {
+		return c.captureMgr.Preflight()
+	}
+	return capture.CheckPreflight()
+}
+
 func (c *coordinator) startObservationLoop(ctx context.Context) {
 	if c.captureMgr == nil {
 		return
