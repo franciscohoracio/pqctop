@@ -32,7 +32,12 @@ jobs:
         run: go vet ./...
 
       - name: Run go test
+        if: runner.os == 'Windows'
         run: go test ./...
+
+      - name: Run go test with race detector
+        if: runner.os != 'Windows'
+        run: go test -race ./...
 
       - name: Build native desktop app (macOS)
         if: runner.os == 'macOS'
@@ -48,7 +53,7 @@ jobs:
         run: go build -tags desktop,production,webkit2_41 -trimpath -ldflags "-s -w" -o dist/pqc-monitor ./cmd/pqc-monitor
 
   fuzz-handshakes:
-    name: Fuzz Handshake Parsers
+    name: Fuzz Handshake Parsers and Capture Path
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -58,6 +63,13 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
+      - name: Fuzz capture path (packet decoding, BPF buffers, TCP reassembly, extractor; 30s each)
+        run: |
+          go test -run='^$' -fuzz='^FuzzParsePacket$' -fuzztime=30s ./internal/capture
+          go test -run='^$' -fuzz='^FuzzParseBPFBuffer$' -fuzztime=30s ./internal/capture
+          go test -run='^$' -fuzz='^FuzzTCPStreamBufAdd$' -fuzztime=30s ./internal/capture
+          go test -run='^$' -fuzz='^FuzzExtractorProcessPacket$' -fuzztime=30s ./internal/capture
 
       - name: Fuzz TLS, SSH, and QUIC parsers (60s each)
         run: |

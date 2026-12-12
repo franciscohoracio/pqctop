@@ -2,6 +2,7 @@ package capture
 
 import (
 	"bytes"
+	"container/list"
 	"encoding/binary"
 	"net/netip"
 	"sort"
@@ -17,6 +18,10 @@ const (
 	MaxFlowDirBytes = 16 * 1024
 	// DefaultFlowTimeout expires incomplete handshakes after 10 seconds.
 	DefaultFlowTimeout = 10 * time.Second
+	// DefaultMaxTrackedFlows caps the number of in-flight handshakes held in memory. When the
+	// table is full the oldest flow is evicted, so a burst of spoofed handshake starts cannot
+	// grow memory without bound (worst case ≈ 4096 × 2 × MaxFlowDirBytes ≈ 128 MiB).
+	DefaultMaxTrackedFlows = 4096
 )
 
 // CapturedObservation pairs a normalized 5-tuple FlowKey with the extracted handshake Observation.
@@ -32,7 +37,9 @@ type ExtractorConfig struct {
 	QUICPorts   []uint16
 	LocalIPs    map[netip.Addr]struct{}
 	FlowTimeout time.Duration
-	Clock       func() time.Time
+	// MaxFlows caps tracked in-flight handshakes; <= 0 uses DefaultMaxTrackedFlows.
+	MaxFlows int
+	Clock    func() time.Time
 }
 
 type flowState struct {
@@ -51,12 +58,15 @@ type flowState struct {
 	serverQUIC     *handshake.CryptoAssembler
 
 	// Extracted handshake metadata.
-	clientHello *handshake.ClientHelloInfo
-	serverHello *handshake.ServerHelloInfo
+	clientHello      *handshake.ClientHelloInfo
+	serverHello      *handshake.ServerHelloInfo
 	serverScanOffset int // offset in serverTCP buffer past any HelloRetryRequest
 
 	sshClient *handshake.SSHInfo
 	sshServer *handshake.SSHInfo
+
+	// elem is this flow's position in Extractor.order (oldest first).
+	elem *list.Element
 }
 
 // Extractor processes raw packets in memory using a fast-path filter and bounded
@@ -67,9 +77,12 @@ type Extractor struct {
 	quicPorts   map[uint16]struct{}
 	localIPs    map[netip.Addr]struct{}
 	flowTimeout time.Duration
+	maxFlows    int
 	now         func() time.Time
 
-	flows map[sockets.FlowKey]*flowState
+	flows   map[sockets.FlowKey]*flowState
+	order   *list.List // *flowState in creation order, oldest at Front
+	evicted uint64
 }
 
 // NewExtractor constructs a handshake Extractor.
@@ -82,14 +95,20 @@ func NewExtractor(cfg ExtractorConfig) *Extractor {
 	if clock == nil {
 		clock = time.Now
 	}
+	maxFlows := cfg.MaxFlows
+	if maxFlows <= 0 {
+		maxFlows = DefaultMaxTrackedFlows
+	}
 	e := &Extractor{
 		tlsPorts:    toPortSet(cfg.TLSPorts),
 		sshPorts:    toPortSet(cfg.SSHPorts),
 		quicPorts:   toPortSet(cfg.QUICPorts),
 		localIPs:    cfg.LocalIPs,
 		flowTimeout: timeout,
+		maxFlows:    maxFlows,
 		now:         clock,
 		flows:       make(map[sockets.FlowKey]*flowState),
+		order:       list.New(),
 	}
 	if len(e.tlsPorts) == 0 {
 		e.tlsPorts = toPortSet([]uint16{443, 8443, 993, 995, 465, 636, 853, 5223})
@@ -106,6 +125,39 @@ func NewExtractor(cfg ExtractorConfig) *Extractor {
 // ActiveFlows returns the number of handshakes currently being tracked in memory.
 func (e *Extractor) ActiveFlows() int {
 	return len(e.flows)
+}
+
+// EvictedFlows returns how many in-flight handshakes were discarded because the flow table
+// was full.
+func (e *Extractor) EvictedFlows() uint64 {
+	return e.evicted
+}
+
+// trackFlow registers a new flow, evicting the oldest tracked flows first if the table is full.
+func (e *Extractor) trackFlow(fs *flowState) {
+	for len(e.flows) >= e.maxFlows {
+		oldest := e.order.Front()
+		if oldest == nil {
+			break
+		}
+		e.removeFlow(oldest.Value.(*flowState).key)
+		e.evicted++
+	}
+	fs.elem = e.order.PushBack(fs)
+	e.flows[fs.key] = fs
+}
+
+// removeFlow forgets a flow and its reassembly buffers.
+func (e *Extractor) removeFlow(key sockets.FlowKey) {
+	fs, ok := e.flows[key]
+	if !ok {
+		return
+	}
+	if fs.elem != nil {
+		e.order.Remove(fs.elem)
+		fs.elem = nil
+	}
+	delete(e.flows, key)
 }
 
 // ProcessPacket feeds one captured packet through the fast path and returns any
@@ -146,7 +198,7 @@ func (e *Extractor) Expire(now time.Time) []CapturedObservation {
 		if obs := buildPartialObservation(fs, now); obs != nil {
 			partials = append(partials, *obs)
 		}
-		delete(e.flows, key)
+		e.removeFlow(key)
 	}
 	return partials
 }
@@ -231,19 +283,19 @@ func (e *Extractor) processTCP(pkt ParsedPacket, dir PacketDirection, ts time.Ti
 			createdAt:  ts,
 			lastSeenAt: ts,
 		}
-		e.flows[key] = fs
+		e.trackFlow(fs)
 	}
 	fs.lastSeenAt = ts
 
 	if fromClient {
 		if !fs.clientTCP.Add(pkt.TCPSeq, pkt.Payload) {
 			// Exceeded 16 KiB limit without completing -> drop flow.
-			delete(e.flows, key)
+			e.removeFlow(key)
 			return nil
 		}
 	} else {
 		if !fs.serverTCP.Add(pkt.TCPSeq, pkt.Payload) {
-			delete(e.flows, key)
+			e.removeFlow(key)
 			return nil
 		}
 	}
@@ -287,7 +339,7 @@ func (e *Extractor) processUDP(pkt ParsedPacket, dir PacketDirection, ts time.Ti
 			clientQUIC:     handshake.NewCryptoAssembler(MaxFlowDirBytes),
 			serverQUIC:     handshake.NewCryptoAssembler(MaxFlowDirBytes),
 		}
-		e.flows[key] = fs
+		e.trackFlow(fs)
 	}
 	fs.lastSeenAt = ts
 
@@ -309,12 +361,12 @@ func (e *Extractor) processUDP(pkt ParsedPacket, dir PacketDirection, ts time.Ti
 				for _, fr := range frames {
 					if fromClient {
 						if err := fs.clientQUIC.Add(fr.Offset, fr.Data); err != nil {
-							delete(e.flows, key)
+							e.removeFlow(key)
 							return nil
 						}
 					} else {
 						if err := fs.serverQUIC.Add(fr.Offset, fr.Data); err != nil {
-							delete(e.flows, key)
+							e.removeFlow(key)
 							return nil
 						}
 					}
@@ -341,7 +393,7 @@ func (e *Extractor) processUDP(pkt ParsedPacket, dir PacketDirection, ts time.Ti
 
 	if fs.clientHello != nil && fs.serverHello != nil {
 		obs := buildTLSObservation(fs, model.TransportQUIC, ts, false)
-		delete(e.flows, key)
+		e.removeFlow(key)
 		return &CapturedObservation{Flow: key, Observation: obs}
 	}
 	return nil
@@ -393,7 +445,7 @@ func (e *Extractor) tryExtractTLS(fs *flowState, ts time.Time) *CapturedObservat
 
 	if fs.clientHello != nil && fs.serverHello != nil {
 		obs := buildTLSObservation(fs, model.TransportTCP, ts, false)
-		delete(e.flows, fs.key)
+		e.removeFlow(fs.key)
 		return &CapturedObservation{Flow: fs.key, Observation: obs}
 	}
 	return nil
@@ -433,7 +485,7 @@ func (e *Extractor) tryExtractSSH(fs *flowState, ts time.Time) *CapturedObservat
 			SSHBanner:        fs.sshServer.Banner,
 			ObservedAt:       ts.UTC(),
 		}
-		delete(e.flows, fs.key)
+		e.removeFlow(fs.key)
 		return &CapturedObservation{Flow: fs.key, Observation: obs}
 	}
 	return nil
@@ -555,14 +607,16 @@ func (b *tcpStreamBuf) Add(seq uint32, payload []byte) bool {
 		b.initialized = true
 		b.baseSeq = seq
 	}
-	// Signed wrap-safe relative offset from baseSeq.
-	rel := int32(seq - b.baseSeq)
+	// Signed wrap-safe relative offset from baseSeq, widened to int64 so that negating
+	// math.MinInt32 (seq = baseSeq + 2^31) cannot overflow back to a negative shift.
+	rel := int64(int32(seq - b.baseSeq))
 	if rel < 0 {
 		// Segment precedes our baseSeq (retransmit or out-of-order first segment before base).
-		shift := int(-rel)
-		if shift > MaxFlowDirBytes {
+		shift64 := -rel
+		if shift64 > MaxFlowDirBytes {
 			return true
 		}
+		shift := int(shift64)
 		if len(b.buf)+shift > MaxFlowDirBytes {
 			return false
 		}
@@ -578,6 +632,9 @@ func (b *tcpStreamBuf) Add(seq uint32, payload []byte) bool {
 		rel = 0
 	}
 
+	if rel > MaxFlowDirBytes {
+		return false
+	}
 	start := int(rel)
 	end := start + len(payload)
 	if end > MaxFlowDirBytes {

@@ -74,6 +74,12 @@ type Manager struct {
 	cfg ManagerConfig
 	now func() time.Time
 
+	// lifeMu serializes Start and Stop so that concurrent toggles (e.g. a double click in the
+	// UI racing an HTTP request) can never open two sets of sources or orphan a reader that
+	// Stop would then wait on forever. It is never taken by Status, so status reads stay
+	// responsive while a source is being opened.
+	lifeMu sync.Mutex
+
 	mu           sync.Mutex
 	status       model.CaptureStatus
 	cancel       context.CancelFunc
@@ -84,6 +90,7 @@ type Manager struct {
 
 	pktCount     atomic.Uint64
 	droppedCount atomic.Uint64
+	panicCount   atomic.Uint64
 }
 
 // NewManager creates a Manager in the "desactivada" state without opening any OS capture devices.
@@ -145,6 +152,9 @@ func (m *Manager) Preflight() model.CapturePreflight {
 // Start opens OS capture sources (using existing permissions only, never elevating) and
 // starts reading handshake metadata in memory. If unavailable, transitions to "no-disponible".
 func (m *Manager) Start(ctx context.Context) model.CaptureStatus {
+	m.lifeMu.Lock()
+	defer m.lifeMu.Unlock()
+
 	m.mu.Lock()
 	if m.status.State == model.CaptureStateActiva {
 		cp := m.status
@@ -205,6 +215,7 @@ func (m *Manager) Start(ctx context.Context) model.CaptureStatus {
 	runCtx, cancel := context.WithCancel(ctx)
 	m.pktCount.Store(0)
 	m.droppedCount.Store(0)
+	m.panicCount.Store(0)
 
 	m.mu.Lock()
 	m.cancel = cancel
@@ -230,7 +241,7 @@ func (m *Manager) Start(ctx context.Context) model.CaptureStatus {
 		go func() {
 			defer m.wg.Done()
 			for {
-				pkt, rErr := s.ReadPacket()
+				pkt, rErr := m.readPacketSafe(s)
 				if rErr != nil {
 					if runCtx.Err() != nil {
 						return
@@ -263,7 +274,7 @@ func (m *Manager) Start(ctx context.Context) model.CaptureStatus {
 		expireTick := time.NewTicker(1 * time.Second)
 		defer expireTick.Stop()
 
-		var lastPkts uint64
+		var lastPkts, lastEvicted uint64
 		lastMetricsAt := m.now()
 
 		for {
@@ -271,13 +282,19 @@ func (m *Manager) Start(ctx context.Context) model.CaptureStatus {
 			case <-runCtx.Done():
 				return
 			case pkt := <-pktCh:
-				if obs := ext.ProcessPacket(pkt); obs != nil {
+				if obs := m.processPacketSafe(ext, pkt); obs != nil {
 					m.emitObservation(*obs)
 				}
 			case <-expireTick.C:
 				now := m.now()
-				for _, partial := range ext.Expire(now) {
+				for _, partial := range m.expireSafe(ext, now) {
 					m.emitObservation(partial)
+				}
+				// Handshakes evicted from a full flow table are lost observations: surface
+				// them through the same "descartados" counter as dropped packets.
+				if ev := ext.EvictedFlows(); ev > lastEvicted {
+					m.droppedCount.Add(ev - lastEvicted)
+					lastEvicted = ev
 				}
 				// Update packet rate and CPU warning metrics.
 				curPkts := m.pktCount.Load()
@@ -303,6 +320,9 @@ func (m *Manager) Start(ctx context.Context) model.CaptureStatus {
 
 // Stop closes all open capture sources and waits for reader goroutines to exit.
 func (m *Manager) Stop() model.CaptureStatus {
+	m.lifeMu.Lock()
+	defer m.lifeMu.Unlock()
+
 	m.mu.Lock()
 	cancel := m.cancel
 	sources := m.sources
@@ -324,6 +344,50 @@ func (m *Manager) Stop() model.CaptureStatus {
 	}
 	m.setStatus(st)
 	return st
+}
+
+// errReaderPanic is returned by readPacketSafe when a source's ReadPacket panicked.
+var errReaderPanic = errors.New("captura: pánico recuperado al leer paquete")
+
+// readPacketSafe isolates the OS source reader: a panic while decoding a capture buffer is
+// converted into a transient error instead of crashing the whole application.
+func (m *Manager) readPacketSafe(s Source) (pkt RawPacket, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			m.panicCount.Add(1)
+			pkt, err = RawPacket{}, errReaderPanic
+		}
+	}()
+	return s.ReadPacket()
+}
+
+// processPacketSafe runs the extractor on one packet, dropping (and counting) a packet that
+// triggers a panic so a single malformed frame from the network cannot take down the app.
+func (m *Manager) processPacketSafe(ext *Extractor, pkt RawPacket) (obs *CapturedObservation) {
+	defer func() {
+		if r := recover(); r != nil {
+			m.panicCount.Add(1)
+			m.droppedCount.Add(1)
+			obs = nil
+		}
+	}()
+	return ext.ProcessPacket(pkt)
+}
+
+func (m *Manager) expireSafe(ext *Extractor, now time.Time) (out []CapturedObservation) {
+	defer func() {
+		if r := recover(); r != nil {
+			m.panicCount.Add(1)
+			out = nil
+		}
+	}()
+	return ext.Expire(now)
+}
+
+// RecoveredPanics reports how many panics were contained while reading or parsing packets
+// during the current capture session (expected to be zero; non-zero indicates a parser bug).
+func (m *Manager) RecoveredPanics() uint64 {
+	return m.panicCount.Load()
 }
 
 func (m *Manager) emitObservation(obs CapturedObservation) {

@@ -26,6 +26,7 @@ type wpcapLib struct {
 	freecode         *windows.Proc
 	nextEx           *windows.Proc
 	closeProc        *windows.Proc
+	breakloop        *windows.Proc // optional: interrupts a blocked pcap_next_ex
 }
 
 // pcapIf matches Npcap's struct pcap_if (64-bit Windows layout).
@@ -58,9 +59,13 @@ type windowsNpcapSource struct {
 	filterExp string
 
 	mu     sync.Mutex
+	idle   *sync.Cond // signalled when reading drops to 0; uses mu
 	handle uintptr
 	closed bool
-	dlt    LinkType
+	// reading counts in-flight pcap_next_ex calls. Close must not pcap_close the handle
+	// while any is in progress: that frees native memory the reader is still using.
+	reading int
+	dlt     LinkType
 }
 
 func loadWpcap() (*wpcapLib, error) {
@@ -123,6 +128,8 @@ func loadWpcap() (*wpcapLib, error) {
 	if lib.closeProc, err = find("pcap_close"); err != nil {
 		return nil, err
 	}
+	// pcap_breakloop is optional: without it Close still waits for the 200 ms read timeout.
+	lib.breakloop, _ = find("pcap_breakloop")
 	return lib, nil
 }
 
@@ -230,42 +237,73 @@ func (s *windowsNpcapSource) Open() error {
 	return nil
 }
 
+func (s *windowsNpcapSource) cond() *sync.Cond {
+	// Caller holds s.mu.
+	if s.idle == nil {
+		s.idle = sync.NewCond(&s.mu)
+	}
+	return s.idle
+}
+
+// nextEx performs one pcap_next_ex call and copies the packet out of Npcap's buffer while
+// the handle is guaranteed to stay open (Close waits for in-flight reads to finish).
+func (s *windowsNpcapSource) nextEx() (rc int32, pkt RawPacket, closed bool) {
+	s.mu.Lock()
+	if s.closed || s.handle == 0 {
+		s.mu.Unlock()
+		return 0, RawPacket{}, true
+	}
+	h := s.handle
+	s.reading++
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		s.reading--
+		if s.reading == 0 {
+			s.cond().Broadcast()
+		}
+		s.mu.Unlock()
+	}()
+
+	var hdr *pcapPkthdr
+	var dataPtr *byte
+	r, _, _ := s.lib.nextEx.Call(
+		h,
+		uintptr(unsafe.Pointer(&hdr)),
+		uintptr(unsafe.Pointer(&dataPtr)),
+	)
+	rc = int32(r)
+	if rc != 1 || hdr == nil || dataPtr == nil || hdr.Caplen == 0 {
+		return rc, RawPacket{}, false
+	}
+	n := int(hdr.Caplen)
+	if n > 65535 {
+		n = 65535
+	}
+	cp := make([]byte, n)
+	copy(cp, unsafe.Slice(dataPtr, n))
+	return rc, RawPacket{
+		Data:       cp,
+		LinkType:   s.dlt,
+		CapturedAt: time.Unix(int64(hdr.Sec), int64(hdr.Usec)*1000).UTC(),
+		Interface:  s.ifaceName,
+		Direction:  DirUnknown,
+	}, false
+}
+
 func (s *windowsNpcapSource) ReadPacket() (RawPacket, error) {
 	for {
-		s.mu.Lock()
-		if s.closed || s.handle == 0 {
-			s.mu.Unlock()
+		rc, pkt, closed := s.nextEx()
+		if closed {
 			return RawPacket{}, net.ErrClosed
 		}
-		h := s.handle
-		s.mu.Unlock()
-
-		var hdr *pcapPkthdr
-		var dataPtr *byte
-		rc, _, _ := s.lib.nextEx.Call(
-			h,
-			uintptr(unsafe.Pointer(&hdr)),
-			uintptr(unsafe.Pointer(&dataPtr)),
-		)
-		switch int32(rc) {
+		switch rc {
 		case 1:
-			if hdr == nil || dataPtr == nil || hdr.Caplen == 0 {
+			if pkt.Data == nil {
 				continue
 			}
-			n := int(hdr.Caplen)
-			if n > 65535 {
-				n = 65535
-			}
-			srcSlice := unsafe.Slice(dataPtr, n)
-			cp := make([]byte, n)
-			copy(cp, srcSlice)
-			return RawPacket{
-				Data:       cp,
-				LinkType:   s.dlt,
-				CapturedAt: time.Unix(int64(hdr.Sec), int64(hdr.Usec)*1000).UTC(),
-				Interface:  s.ifaceName,
-				Direction:  DirUnknown,
-			}, nil
+			return pkt, nil
 		case 0:
 			// Read timeout expired; loop to check closed state.
 			continue
@@ -276,7 +314,7 @@ func (s *windowsNpcapSource) ReadPacket() (RawPacket, error) {
 			if closed {
 				return RawPacket{}, net.ErrClosed
 			}
-			return RawPacket{}, fmt.Errorf("pcap_next_ex devolvió %d", int32(rc))
+			return RawPacket{}, fmt.Errorf("pcap_next_ex devolvió %d", rc)
 		}
 	}
 }
@@ -288,10 +326,20 @@ func (s *windowsNpcapSource) Close() error {
 		return nil
 	}
 	s.closed = true
-	if s.handle != 0 {
-		s.lib.closeProc.Call(s.handle)
-		s.handle = 0
+	if s.handle == 0 {
+		return nil
 	}
+	// Wake any reader blocked in pcap_next_ex (it returns PCAP_ERROR_BREAK), then wait until
+	// no read is in flight before freeing the handle. pcap_breakloop is safe to call from
+	// another thread; without it the reader returns within the 200 ms read timeout.
+	if s.reading > 0 && s.lib.breakloop != nil {
+		s.lib.breakloop.Call(s.handle)
+	}
+	for s.reading > 0 {
+		s.cond().Wait()
+	}
+	s.lib.closeProc.Call(s.handle)
+	s.handle = 0
 	return nil
 }
 

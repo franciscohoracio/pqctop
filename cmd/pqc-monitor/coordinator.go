@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"pqc-monitor/internal/capture"
@@ -52,6 +53,15 @@ type coordinator struct {
 	obsLoopOnce sync.Once
 	capCancel   context.CancelFunc
 	capWG       sync.WaitGroup
+
+	// pollMu serializes "list sockets + upsert into the store" so that a slow, older listing
+	// can never overwrite a newer one (which would flip connections' Active flags back).
+	pollMu sync.Mutex
+	// bgPolling / bgEnriching keep runBackground from stacking work: a tick is skipped while
+	// the previous listing is still running, and enrichment (names, probes, client
+	// capability) runs at most once at a time, always on the latest listing.
+	bgPolling   atomic.Bool
+	bgEnriching atomic.Bool
 }
 
 func newCoordinator(
@@ -367,12 +377,30 @@ func needsDowngradeConfirmation(obs model.Observation) bool {
 // pollAndEnrichOnce executes one poll and enriches all connections concurrently.
 // It waits until all enrichment finishes or ctx expires.
 func (c *coordinator) pollAndEnrichOnce(ctx context.Context) error {
-	conns, err := c.poller.PollOnce(ctx)
+	conns, err := c.pollAndStore(ctx)
 	if err != nil {
 		return err
 	}
+	c.enrich(ctx, conns)
+	return nil
+}
+
+// pollAndStore lists live sockets and applies them to the store, serialized by pollMu.
+func (c *coordinator) pollAndStore(ctx context.Context) ([]model.Connection, error) {
+	c.pollMu.Lock()
+	defer c.pollMu.Unlock()
+	conns, err := c.poller.PollOnce(ctx)
+	if err != nil {
+		return nil, err
+	}
 	c.st.UpsertConnections(conns)
 	c.flushPendingObservations(ctx)
+	return conns, nil
+}
+
+// enrich resolves names, probes destinations, and detects client capabilities for conns.
+// It waits until all enrichment finishes or ctx expires.
+func (c *coordinator) enrich(ctx context.Context, conns []model.Connection) {
 	c.resolver.RefreshDNSCache()
 
 	// Collect any already-known observed SNIs from the store so probes use them.
@@ -474,16 +502,30 @@ func (c *coordinator) pollAndEnrichOnce(ctx context.Context) error {
 	case <-done:
 	case <-ctx.Done():
 	}
-	return nil
 }
 
 // runBackground polls continuously at the configured interval, enriching destinations asynchronously.
 func (c *coordinator) runBackground(ctx context.Context) {
 	pollTick := func() {
-		enrichCtx, cancel := context.WithTimeout(ctx, probe.DefaultTimeout+2*time.Second)
+		// Skip this tick if the previous socket listing has not finished yet.
+		if !c.bgPolling.CompareAndSwap(false, true) {
+			return
+		}
 		go func() {
-			defer cancel()
-			_ = c.pollAndEnrichOnce(enrichCtx)
+			defer c.bgPolling.Store(false)
+			enrichCtx, cancel := context.WithTimeout(ctx, probe.DefaultTimeout+2*time.Second)
+			conns, err := c.pollAndStore(enrichCtx)
+			if err != nil || !c.bgEnriching.CompareAndSwap(false, true) {
+				// Listing failed, or the previous enrichment is still running: the next
+				// tick will enrich the then-current listing.
+				cancel()
+				return
+			}
+			go func() {
+				defer cancel()
+				defer c.bgEnriching.Store(false)
+				c.enrich(enrichCtx, conns)
+			}()
 		}()
 	}
 

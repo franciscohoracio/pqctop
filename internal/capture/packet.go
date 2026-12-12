@@ -37,14 +37,14 @@ type RawPacket struct {
 
 // ParsedPacket contains only L3/L4 header metadata and a slice view of the L4 payload.
 type ParsedPacket struct {
-	Proto   uint8 // 6 = TCP, 17 = UDP
-	SrcIP   netip.Addr
-	DstIP   netip.Addr
-	SrcPort uint16
-	DstPort uint16
-	TCPSeq  uint32
+	Proto    uint8 // 6 = TCP, 17 = UDP
+	SrcIP    netip.Addr
+	DstIP    netip.Addr
+	SrcPort  uint16
+	DstPort  uint16
+	TCPSeq   uint32
 	TCPFlags uint8
-	Payload []byte
+	Payload  []byte
 }
 
 const (
@@ -171,7 +171,9 @@ func stripL2(data []byte, lt LinkType) ([]byte, bool) {
 		return data, true
 
 	case LinkTypeNull:
-		if len(data) < 4 {
+		// 4-byte AF header plus at least one byte of IP header (read below for the
+		// version-nibble fallback).
+		if len(data) < 5 {
 			return nil, false
 		}
 		// BSD DLT_NULL carries a 4-byte host-order AF value (AF_INET=2, AF_INET6=24/28/30).
