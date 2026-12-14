@@ -82,12 +82,17 @@ La GUI SHALL incluir una sección de ayuda que explique:
 - qué es *harvest now, decrypt later*;
 - qué es la PQC híbrida;
 - qué mide la herramienta y qué no: capacidad estimada frente a negociación observada, que la captura es opcional y solo lee handshakes, el QUIC observado mediante sockets UDP conectados y los procesos sin acceso;
+- aviso de que la captura solo observa handshakes nuevos y que reiniciar una app con conexiones previas suele marcarla como `observada`;
 - cómo activar la captura en cada sistema operativo;
 - una leyenda de cada veredicto.
 
 #### Scenario: Consulta de limitaciones
 - **WHEN** el usuario abre la ayuda con la captura desactivada
 - **THEN** se indica explícitamente que los veredictos son estimaciones y que la negociación real solo se observa con la captura activada
+
+#### Scenario: Explicación de reinicio de aplicaciones para observar handshakes
+- **WHEN** el usuario consulta la sección de ayuda sobre captura pasiva
+- **THEN** se explica que las conexiones abiertas antes de activar la captura siguen como estimadas y que reiniciar la aplicación normalmente provoca un nuevo handshake observable que la marca como observada
 
 ### Requirement: Exportación
 El sistema SHALL permitir exportar el inventario de la sesión en estos formatos:

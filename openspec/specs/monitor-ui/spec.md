@@ -18,11 +18,21 @@ El sistema SHALL abrir al iniciar sin flags una ventana nativa de aplicación de
 - **THEN** se levanta el servidor HTTP local en `127.0.0.1`, la URL con token se imprime en la terminal y el navegador no se abre
 
 ### Requirement: Tarjetas de resumen
-La GUI SHALL mostrar siempre estos indicadores: apps vistas, porcentaje de conexiones `protegida`, número de apps con veredicto `actualiza-app`, número de destinos sin PQC (`sin-pqc-proveedor`, `legacy` y `sin-cifrar`) y la cobertura, que es el porcentaje de conexiones con un veredicto distinto de `indeterminado`.
+La GUI SHALL mostrar siempre estos indicadores:
+- apps vistas;
+- porcentaje de conexiones `protegida`, con cuántas están confirmadas;
+- número de apps con veredicto `actualiza-app`;
+- número de destinos sin PQC (`sin-pqc-proveedor`, `legacy` y `sin-cifrar`);
+- número de conexiones `posible-downgrade`;
+- cobertura: porcentaje de conexiones con un veredicto distinto de `indeterminado`.
 
 #### Scenario: Cálculo de cobertura
 - **WHEN** hay 10 conexiones y 2 están en `indeterminado`
 - **THEN** la tarjeta de cobertura muestra 80 %
+
+#### Scenario: Protegidas confirmadas
+- **WHEN** hay 4 conexiones `protegida` y 3 tienen evidencia `observada`
+- **THEN** la tarjeta de protección indica que 3 de ellas están confirmadas
 
 ### Requirement: Vista por aplicación
 La GUI SHALL mostrar como vista principal una fila por app, ordenadas de mayor a menor severidad del peor veredicto dentro de su grupo. La columna de aplicación MUST mostrar únicamente el icono universal, el nombre truncado con puntos suspensivos si excede el ancho y la etiqueta `Sistema` cuando aplique, sin la ruta del ejecutable. Cada fila MUST incluir además: versión, capacidad PQC del cliente con su fuente, destinos, distribución por veredicto, peor veredicto y acción recomendada.
@@ -70,7 +80,7 @@ El sistema SHALL clasificar cada aplicación como aplicación de usuario o compo
 - **THEN** los daemons del sistema se marcan como componentes del sistema mientras `OpenSSH` y `Safari` permanecen como aplicaciones de usuario
 
 ### Requirement: Marcado de datos aproximados
-La GUI SHALL distinguir visualmente los nombres de host con confianza aproximada y las capacidades de cliente con confianza media. Para los destinos `desconocido` por falta de hostname, SHALL ofrecer probarlos manualmente con un nombre.
+La GUI SHALL distinguir visualmente los nombres de host con confianza aproximada, las capacidades de cliente con confianza media y los veredictos con evidencia `estimada` frente a los de evidencia `observada`. Para los destinos `desconocido` por falta de hostname, SHALL ofrecer probarlos manualmente con un nombre.
 
 #### Scenario: Nombre aproximado
 - **WHEN** un destino tiene un nombre obtenido por PTR
@@ -80,8 +90,12 @@ La GUI SHALL distinguir visualmente los nombres de host con confianza aproximada
 - **WHEN** un destino quedó `desconocido` porque el servidor rechazó el sondeo sin SNI
 - **THEN** la fila ofrece abrir la prueba manual con ese destino precargado
 
+#### Scenario: Veredicto observado
+- **WHEN** una conexión tiene evidencia `observada`
+- **THEN** su veredicto lleva una marca de "observado" y el detalle muestra los grupos ofrecidos por el cliente y el grupo elegido
+
 ### Requirement: Vista de conexiones con filtros
-La GUI SHALL mostrar una tabla de todas las conexiones de la sesión con búsqueda por app, dominio o IP, y con filtros por veredicto: todos, solo sin PQC, solo protegidas y actualiza la app.
+La GUI SHALL mostrar una tabla de todas las conexiones de la sesión con una columna de transporte (`tcp` o `quic`) y con búsqueda por app, dominio o IP. SHALL ofrecer estos filtros por veredicto: todos, solo sin PQC, solo protegidas, actualiza la app y posible downgrade.
 
 #### Scenario: Filtro sin PQC
 - **WHEN** el usuario activa el filtro "solo sin PQC"
@@ -91,12 +105,24 @@ La GUI SHALL mostrar una tabla de todas las conexiones de la sesión con búsque
 - **WHEN** el usuario escribe "github" en el buscador
 - **THEN** la tabla muestra solo las conexiones cuya app, nombre o IP contiene "github"
 
+#### Scenario: Conexiones QUIC
+- **WHEN** Chrome tiene una conexión QUIC y otra TCP al mismo destino
+- **THEN** la tabla muestra dos filas, con transporte `quic` y `tcp`
+
+#### Scenario: Filtro de posible downgrade
+- **WHEN** el usuario activa el filtro "posible downgrade"
+- **THEN** la tabla muestra solo las conexiones con veredicto `posible-downgrade`
+
 ### Requirement: Prueba manual desde la GUI
-La GUI SHALL permitir que el usuario introduzca `host[:puerto]`, ejecute un sondeo manual y vea el resultado detallado, y SHALL conservar el historial de pruebas de la sesión.
+La GUI SHALL permitir que el usuario introduzca `host[:puerto]`, elija opcionalmente QUIC como transporte, ejecute un sondeo manual y vea el resultado detallado, y SHALL conservar el historial de pruebas de la sesión.
 
 #### Scenario: Prueba exitosa
 - **WHEN** el usuario prueba `cloudflare.com`
 - **THEN** la GUI muestra la versión TLS, el grupo negociado, el certificado y el estado del servidor, y añade la prueba al historial
+
+#### Scenario: Prueba QUIC
+- **WHEN** el usuario prueba `cloudflare.com` con la opción QUIC marcada
+- **THEN** se muestra el resultado del sondeo QUIC con transporte `quic` y el grupo elegido por el servidor
 
 ### Requirement: Validación previa y guía interactiva al activar captura
 Cuando el usuario pulse «Activar captura» o «Ver permisos», la GUI SHALL consultar el diagnóstico previo del sistema operativo antes de intentar iniciar la captura y mostrar sus resultados en el modal de captura. Si el equipo no cumple algún requisito, MUST presentar la lista de comprobaciones con su estado, pasos concretos con comandos copiables en un clic y un botón para volver a verificar sin cerrar la aplicación.
@@ -114,11 +140,13 @@ Cuando el usuario pulse «Activar captura» o «Ver permisos», la GUI SHALL con
 - **THEN** la GUI vuelve a consultar el diagnóstico previo, actualiza el checklist a listo y habilita activar la captura directamente desde el mismo modal
 
 ### Requirement: Ayuda integrada
-La GUI SHALL incluir una sección de ayuda con:
-- qué es *harvest now, decrypt later* y qué es la PQC híbrida;
-- qué mide y qué no (capacidad estimada vs. negociación observada, captura opcional solo de handshakes, QUIC y procesos sin acceso);
+La GUI SHALL incluir una sección de ayuda que explique:
+- qué es *harvest now, decrypt later*;
+- qué es la PQC híbrida;
+- qué mide la herramienta y qué no: capacidad estimada frente a negociación observada, que la captura es opcional y solo lee handshakes, el QUIC observado mediante sockets UDP conectados y los procesos sin acceso;
 - aviso de que la captura solo observa handshakes nuevos y que reiniciar una app con conexiones previas suele marcarla como `observada`;
-- cómo conceder permiso de captura en cada SO y leyenda de veredictos.
+- cómo activar la captura en cada sistema operativo;
+- una leyenda de cada veredicto.
 
 #### Scenario: Consulta de limitaciones
 - **WHEN** el usuario abre la ayuda con la captura desactivada
@@ -140,15 +168,25 @@ La GUI SHALL reflejar sin recargar las conexiones nuevas y los resultados de son
 - **THEN** la GUI vuelve a pedir el estado completo y continúa actualizándose
 
 ### Requirement: Exportación
-El sistema SHALL permitir exportar el inventario de la sesión en JSON (completo), CSV (una fila por conexión) y Markdown (un reporte legible con el resumen y las apps ordenadas por riesgo), usando un diálogo nativo de guardado en la app de escritorio y descarga HTTP en modo `--web`.
+El sistema SHALL permitir exportar el inventario de la sesión en estos formatos:
+- JSON, completo;
+- CSV, con una fila por conexión;
+- Markdown, un reporte legible con el resumen y las apps ordenadas por riesgo;
+- CBOM CycloneDX 1.6 (`.cdx.json`).
+
+En la app de escritorio se usa un diálogo nativo de guardado y en modo `--web`, descarga HTTP.
 
 #### Scenario: Exportar CSV
 - **WHEN** el usuario elige exportar en CSV
-- **THEN** se guarda o descarga un archivo con una fila por conexión y columnas de app, PID, destino, protocolo, KEX o grupo, certificado, estado del servidor, capacidad del cliente y veredicto
+- **THEN** se guarda o descarga un archivo con una fila por conexión y columnas de app, PID, destino, transporte, protocolo, KEX o grupo, certificado, estado del servidor, capacidad del cliente, veredicto y evidencia
 
 #### Scenario: Exportar reporte
 - **WHEN** el usuario elige exportar el reporte Markdown
 - **THEN** se guarda o descarga un documento con las tarjetas de resumen, las apps ordenadas por riesgo con su acción recomendada y la sección de limitaciones
+
+#### Scenario: Exportar CBOM
+- **WHEN** el usuario elige exportar el CBOM
+- **THEN** se guarda o descarga un archivo `.cdx.json` CycloneDX 1.6 con el inventario criptográfico de la sesión
 
 ### Requirement: Tema claro y oscuro
 La GUI SHALL usar tema claro u oscuro según la preferencia del sistema operativo.
@@ -156,3 +194,14 @@ La GUI SHALL usar tema claro u oscuro según la preferencia del sistema operativ
 #### Scenario: Sistema en modo oscuro
 - **WHEN** el sistema operativo está en modo oscuro
 - **THEN** la GUI se muestra con el tema oscuro
+
+### Requirement: Control y estado de la captura pasiva
+La GUI SHALL mostrar en todo momento el estado de la captura (`desactivada`, `activa` o `no-disponible`) y ofrecer un control para activarla o desactivarla durante la sesión. Antes de la primera activación, MUST explicar qué metadatos se leen, que nada se guarda en disco y que no se piden privilegios. Si la captura no está disponible, MUST mostrar el motivo y los pasos para conceder el permiso en el sistema operativo actual.
+
+#### Scenario: Primera activación
+- **WHEN** el usuario activa la captura por primera vez en la sesión
+- **THEN** la GUI muestra la explicación de alcance y privacidad y solo inicia la captura cuando el usuario la confirma
+
+#### Scenario: Captura no disponible en Linux
+- **WHEN** el usuario activa la captura en Linux y el binario no tiene `cap_net_raw`
+- **THEN** el indicador muestra `no-disponible` y la GUI muestra el comando `setcap` necesario, sin ejecutarlo
