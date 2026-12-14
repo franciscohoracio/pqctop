@@ -43,9 +43,17 @@ jobs:
           - name: windows-amd64
             os: windows-latest
             arch: amd64
+          # Cross-compiled on the x64 runner: Wails on Windows needs no cgo.
+          - name: windows-arm64
+            os: windows-latest
+            arch: arm64
           - name: linux-amd64
             os: ubuntu-latest
             arch: amd64
+          # Native ARM runner: the Linux desktop build needs cgo + WebKitGTK, so it is not cross-compiled.
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            arch: arm64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -87,10 +95,12 @@ jobs:
           # Embed the Windows VERSIONINFO (product name and version), icon and GUI manifest.
           # SignPath Foundation requires product name/version metadata restrictions on signed binaries.
           go run github.com/tc-hib/go-winres@v0.3.3 simply `
-            --arch amd64 --out cmd/pqc-monitor/rsrc --manifest gui --icon build/appicon.png `
+            --arch ${{ matrix.arch }} --out cmd/pqc-monitor/rsrc --manifest gui --icon build/appicon.png `
             --product-name pqc-monitor --product-version $ver --file-version $ver `
             --file-description "pqc-monitor" --original-filename pqc-monitor.exe `
             --copyright "Copyright 2026 pqc-monitor contributors (Apache-2.0)"
+          # Set GOARCH only for the build: go-winres above must run natively on the runner.
+          $env:GOARCH = '${{ matrix.arch }}'
           go build -tags desktop,production -trimpath -ldflags "-H windowsgui -s -w -X main.version=$ver -X main.commit=$shortCommit -X main.date=$date" -o dist/pqc-monitor.exe ./cmd/pqc-monitor
           $info = (Get-Item dist/pqc-monitor.exe).VersionInfo
           Write-Host "ProductName=$($info.ProductName) ProductVersion=$($info.ProductVersion) FileVersion=$($info.FileVersion)"

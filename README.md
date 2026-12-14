@@ -36,7 +36,7 @@ Aplicación de escritorio open source (Apache-2.0) multiplataforma (**macOS, Win
 
 ### Desde Releases (paquetes precompilados)
 
-Descarga el paquete de tu sistema desde GitHub Releases (`pqc-monitor.app` para macOS, `pqc-monitor.exe` para Windows o `pqc-monitor` para Linux) junto con `checksums.txt`, y verifica el hash antes de abrirlo:
+Descarga el paquete de tu sistema desde GitHub Releases (`pqc-monitor.app` para macOS, `pqc-monitor.exe` para Windows o `pqc-monitor` para Linux; Windows y Linux en `amd64` y `arm64`) junto con `checksums.txt`, y verifica el hash antes de abrirlo:
 
 ```bash
 # macOS / Linux (con checksums.txt descargado junto al paquete)

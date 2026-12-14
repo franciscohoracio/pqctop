@@ -10,7 +10,7 @@ En el job de Windows:
 
 1. Incrusta en el `.exe` la información de versión de Windows (`ProductName` = `pqc-monitor`, `ProductVersion` = versión del tag sin la `v`), el icono y un manifiesto GUI, usando `go-winres`. Comprueba que `ProductName` y `ProductVersion` quedaron bien antes de seguir.
 2. Si `SIGNPATH_ORGANIZATION_ID` está definida:
-   1. sube el `.exe` sin firmar como artefacto temporal (`signpath-unsigned-windows-amd64`, se borra al día siguiente);
+   1. sube el `.exe` sin firmar como artefacto temporal (`signpath-unsigned-windows-amd64` y `signpath-unsigned-windows-arm64`, se borran al día siguiente); cada arquitectura genera su propia petición de firma, así que cada release necesita dos aprobaciones;
    2. envía la petición de firma con `signpath/github-action-submit-signing-request@v3`, pasando la versión como parámetro `version`, y espera hasta 5 horas a que un aprobador la apruebe en SignPath;
    3. reemplaza el `.exe` por el firmado y comprueba con `Get-AuthenticodeSignature` que la firma es válida; si no lo es, la release falla y no se publica.
 3. Empaqueta el `.zip` de la release. El job de publicación solo descarga los artefactos `asset-*`, así que el `.exe` sin firmar nunca llega a la release.
