@@ -14,6 +14,13 @@ import (
 const (
 	defaultLookupTimeout = 2 * time.Second
 	defaultPTRCacheTTL   = 10 * time.Minute
+
+	// ObservedNameRetention is how long an IP -> name association learned from a captured DNS
+	// answer is kept after the last answer that confirmed it.
+	ObservedNameRetention = 30 * time.Minute
+	// MaxObservedNames caps the IPs held from captured DNS answers; the least recently
+	// confirmed one is evicted first.
+	MaxObservedNames = 4096
 )
 
 // ResolvedName holds a resolved hostname along with its source and confidence level.
@@ -32,6 +39,11 @@ type LookupBackend interface {
 // DNSCacheReader returns a snapshot mapping normalized IP strings to hostnames.
 type DNSCacheReader func() map[string]string
 
+type observedEntry struct {
+	name     string
+	lastSeen time.Time
+}
+
 type ptrCacheEntry struct {
 	result    ResolvedName
 	expiresAt time.Time
@@ -46,9 +58,11 @@ type Resolver struct {
 	cacheTTL      time.Duration
 	now           func() time.Time
 
-	mu       sync.RWMutex
-	dnsCache map[string]string
-	ptrCache map[string]ptrCacheEntry
+	mu        sync.RWMutex
+	dnsCache  map[string]string
+	ptrCache  map[string]ptrCacheEntry
+	observed  map[string]observedEntry // from captured DNS answers; memory only
+	lastPrune time.Time
 }
 
 // Option configures a Resolver.
@@ -100,6 +114,7 @@ func NewResolver(opts ...Option) *Resolver {
 		now:           time.Now,
 		dnsCache:      make(map[string]string),
 		ptrCache:      make(map[string]ptrCacheEntry),
+		observed:      make(map[string]observedEntry),
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -117,7 +132,7 @@ func (r *Resolver) RefreshDNSCache() {
 			continue
 		}
 		clean := cleanHostname(host)
-		if clean == "" {
+		if clean == "" || IsReservedName(clean) {
 			continue
 		}
 		if _, exists := normalized[ip]; !exists {
@@ -130,16 +145,113 @@ func (r *Resolver) RefreshDNSCache() {
 	r.mu.Unlock()
 }
 
-// Resolve looks up a hostname for ip, checking the OS DNS cache first (alta) and then
-// forward-validated PTR resolution (aproximada). Returns an empty ResolvedName if none validates.
+// AddObserved records that name resolved to addrs in a DNS answer captured at time at. The name
+// must be a syntactically valid, non-reserved DNS name. An IP already known is re-associated
+// with the newest name (connections opened afterwards use the latest resolution). Entries are
+// held in memory only, for ObservedNameRetention after their last confirmation and up to
+// MaxObservedNames IPs.
+func (r *Resolver) AddObserved(name string, addrs []netip.Addr, at time.Time) {
+	host := cleanHostname(name)
+	if !IsValidDNSName(host) || strings.HasPrefix(host, "*.") || IsReservedName(host) || len(addrs) == 0 {
+		return
+	}
+	if at.IsZero() {
+		at = r.now()
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pruneObservedLocked()
+	for _, a := range addrs {
+		if !a.IsValid() {
+			continue
+		}
+		ip := a.Unmap().String()
+		if _, exists := r.observed[ip]; !exists && len(r.observed) >= MaxObservedNames {
+			r.evictOldestObservedLocked()
+		}
+		r.observed[ip] = observedEntry{name: host, lastSeen: at}
+	}
+}
+
+// evictOldestObservedLocked drops the least recently confirmed observed entry. It is a linear
+// scan, run only when the table is full (bounded by MaxObservedNames).
+func (r *Resolver) evictOldestObservedLocked() {
+	var (
+		oldestIP string
+		oldestAt time.Time
+	)
+	for ip, e := range r.observed {
+		if oldestIP == "" || e.lastSeen.Before(oldestAt) {
+			oldestIP, oldestAt = ip, e.lastSeen
+		}
+	}
+	if oldestIP != "" {
+		delete(r.observed, oldestIP)
+	}
+}
+
+// pruneObservedLocked drops expired observed entries, at most once a minute, so names are not
+// held in memory past ObservedNameRetention.
+func (r *Resolver) pruneObservedLocked() {
+	now := r.now()
+	if now.Sub(r.lastPrune) < time.Minute {
+		return
+	}
+	r.lastPrune = now
+	for ip, e := range r.observed {
+		if now.Sub(e.lastSeen) > ObservedNameRetention {
+			delete(r.observed, ip)
+		}
+	}
+}
+
+// ClearObserved forgets every name learned from captured DNS answers (called when capture stops).
+func (r *Resolver) ClearObserved() {
+	r.mu.Lock()
+	r.observed = make(map[string]observedEntry)
+	r.mu.Unlock()
+}
+
+// ObservedName returns the unexpired name learned from captured DNS answers for ip, if any.
+func (r *Resolver) ObservedName(rawIP string) (ResolvedName, bool) {
+	ip, ok := normalizeIP(rawIP)
+	if !ok {
+		return ResolvedName{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.observedLocked(ip)
+}
+
+func (r *Resolver) observedLocked(ip string) (ResolvedName, bool) {
+	e, found := r.observed[ip]
+	if !found || r.now().Sub(e.lastSeen) > ObservedNameRetention {
+		return ResolvedName{}, false
+	}
+	return ResolvedName{
+		Hostname:   e.name,
+		Source:     model.NameSourceDNSObservado,
+		Confidence: model.NameConfidenceAlta,
+	}, true
+}
+
+// Resolve looks up a hostname for ip, checking names observed in captured DNS answers first
+// (alta), then the OS DNS cache (alta, Windows) and then forward-validated PTR resolution
+// (aproximada). Returns an empty ResolvedName if none validates.
 func (r *Resolver) Resolve(ctx context.Context, rawIP string) ResolvedName {
 	ip, ok := normalizeIP(rawIP)
 	if !ok {
 		return ResolvedName{}
 	}
 
-	// 1. OS DNS cache (Windows): high confidence.
+	// 0. Captured DNS answers: high confidence.
 	r.mu.RLock()
+	if rn, found := r.observedLocked(ip); found {
+		r.mu.RUnlock()
+		return rn
+	}
+	// 1. OS DNS cache (Windows): high confidence.
 	if host, found := r.dnsCache[ip]; found {
 		r.mu.RUnlock()
 		return ResolvedName{
@@ -179,7 +291,7 @@ func (r *Resolver) resolveValidatedPTR(ctx context.Context, ip string) ResolvedN
 
 	for _, rawCandidate := range candidates {
 		candidate := cleanHostname(rawCandidate)
-		if candidate == "" {
+		if candidate == "" || IsReservedName(candidate) {
 			continue
 		}
 		if r.validatesForward(lookupCtx, candidate, ip) {
@@ -232,7 +344,7 @@ func FromCertificate(cert *model.CertInfo) ResolvedName {
 		return ResolvedName{}
 	}
 	for _, dns := range cert.DNSNames {
-		if h := cleanHostname(dns); IsValidDNSName(h) {
+		if h := cleanHostname(dns); IsValidDNSName(h) && !IsReservedName(h) {
 			return ResolvedName{
 				Hostname:   h,
 				Source:     model.NameSourceCertificado,
@@ -240,7 +352,7 @@ func FromCertificate(cert *model.CertInfo) ResolvedName {
 			}
 		}
 	}
-	if cn := cleanHostname(cert.Subject); IsValidDNSName(cn) {
+	if cn := cleanHostname(cert.Subject); IsValidDNSName(cn) && !IsReservedName(cn) {
 		return ResolvedName{
 			Hostname:   cn,
 			Source:     model.NameSourceCertificado,
@@ -248,6 +360,33 @@ func FromCertificate(cert *model.CertInfo) ResolvedName {
 		}
 	}
 	return ResolvedName{}
+}
+
+// reservedTLDs are special-use top-level names (RFC 2606, RFC 6761, RFC 6762) that never
+// resolve on the public Internet. A server presenting one (e.g. Google front ends answering a
+// no-SNI handshake with "invalid2.invalid") is not telling us the destination's real name.
+var reservedTLDs = map[string]struct{}{
+	"invalid":   {},
+	"test":      {},
+	"example":   {},
+	"localhost": {},
+	"local":     {},
+}
+
+// IsReservedName reports whether h belongs to a special-use domain that never resolves on the
+// public Internet (.invalid, .test, .example, .localhost, .local), case-insensitively and with
+// or without a trailing dot. Only the last label is checked, so "example.com" is not reserved.
+func IsReservedName(h string) bool {
+	h = cleanHostname(h)
+	if h == "" {
+		return false
+	}
+	tld := h
+	if i := strings.LastIndexByte(h, '.'); i >= 0 {
+		tld = h[i+1:]
+	}
+	_, reserved := reservedTLDs[tld]
+	return reserved
 }
 
 // IsValidDNSName reports whether h is a syntactically valid DNS host name (RFC 1123):

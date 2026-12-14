@@ -62,6 +62,10 @@ type coordinator struct {
 	// capability) runs at most once at a time, always on the latest listing.
 	bgPolling   atomic.Bool
 	bgEnriching atomic.Bool
+
+	// dnsMu orders "apply a captured DNS answer" against "capture stopped, forget observed
+	// names", so an answer still in flight when capture stops cannot outlive the clear.
+	dnsMu sync.Mutex
 }
 
 func newCoordinator(
@@ -109,6 +113,7 @@ func (c *coordinator) SetCapture(ctx context.Context, enabled bool) model.Captur
 	}
 	if !enabled {
 		st := c.captureMgr.Stop()
+		c.clearObservedNames()
 		if c.st != nil {
 			c.st.SetCaptureStatus(st)
 		}
@@ -172,6 +177,42 @@ func (c *coordinator) stopCaptureLoop() {
 		c.captureMgr.Stop()
 	}
 	c.capWG.Wait()
+	c.clearObservedNames()
+}
+
+// clearObservedNames forgets every IP -> name association learned from captured DNS answers.
+// Names already applied to connections in the store stay: they named real connections.
+func (c *coordinator) clearObservedNames() {
+	if c.resolver == nil {
+		return
+	}
+	c.dnsMu.Lock()
+	c.resolver.ClearObserved()
+	c.dnsMu.Unlock()
+}
+
+// handleDNSAnswer records a captured DNS answer for future connections and names the existing
+// connections to its addresses. Store.SetHostname only touches connections already in the
+// inventory, so names resolved without a connection never reach the snapshot or exports.
+func (c *coordinator) handleDNSAnswer(ans capture.DNSAnswer) {
+	if c.resolver == nil {
+		return
+	}
+	c.dnsMu.Lock()
+	defer c.dnsMu.Unlock()
+	if c.captureMgr == nil || c.captureMgr.Status().State != model.CaptureStateActiva {
+		return // capture stopped while this answer was queued
+	}
+	c.resolver.AddObserved(ans.Name, ans.Addrs, ans.ObservedAt)
+	if c.st == nil {
+		return
+	}
+	for _, a := range ans.Addrs {
+		ip := a.Unmap().String()
+		if rn, ok := c.resolver.ObservedName(ip); ok {
+			c.st.SetHostname(ip, rn)
+		}
+	}
 }
 
 func (c *coordinator) runObservationLoop(ctx context.Context) {
@@ -187,6 +228,11 @@ func (c *coordinator) runObservationLoop(ctx context.Context) {
 				return
 			}
 			c.handleObservation(ctx, obs)
+		case ans, ok := <-c.captureMgr.DNSAnswers():
+			if !ok {
+				return
+			}
+			c.handleDNSAnswer(ans)
 		case <-tick.C:
 			c.flushPendingObservations(ctx)
 		}

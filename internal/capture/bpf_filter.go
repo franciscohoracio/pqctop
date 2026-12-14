@@ -36,10 +36,14 @@ const bpfSnapLen = 65535
 //   - TCP packets to/from tcpPorts (TLS + SSH)
 //   - UDP packets to/from quicPorts whose first UDP payload byte is a QUIC v1 Initial
 //     long header (udp[8] & 0xf0 == 0xc0)
+//   - UDP and TCP packets to/from port 53 (plain DNS queries and responses, used only to
+//     name destinations)
 //
 // It handles IPv4 and IPv6 across DLT_EN10MB (Ethernet), DLT_NULL (BSD/utun), and DLT_RAW (L3).
 func BuildBPFFilter(lt LinkType, tcpPorts, quicPorts []uint16) []BPFInstruction {
-	tcp := uniqueSortedPorts(tcpPorts)
+	// DNS over TCP shares the TCP port block; DNS over UDP gets its own check ahead of the
+	// QUIC Initial test because its payload is not a QUIC long header.
+	tcp := uniqueSortedPorts(append(append([]uint16(nil), tcpPorts...), dnsPort))
 	quic := uniqueSortedPorts(quicPorts)
 
 	var l2Off uint32
@@ -144,12 +148,16 @@ func BuildBPFFilter(lt LinkType, tcpPorts, quicPorts []uint16) []BPFInstruction 
 		)
 	}
 
-	// IPv4 UDP (QUIC Initial)
+	// IPv4 UDP (DNS, then QUIC Initial)
 	label("ipv4_udp")
+	emit(bpfLDX|bpfB|bpfMSH, l2Off)  // X = IPv4 IHL
+	emit(bpfLD|bpfH|bpfIND, l2Off+2) // dst port
+	jeq(dnsPort, "ipv4_udp_dns_acc", "")
+	emit(bpfLD|bpfH|bpfIND, l2Off) // src port
+	jeq(dnsPort, "ipv4_udp_dns_acc", "")
 	if len(quic) == 0 {
 		retReject("ipv4_udp_rej")
 	} else {
-		emit(bpfLDX|bpfB|bpfMSH, l2Off) // X = IPv4 IHL
 		// Check udp[8] & 0xf0 == 0xc0 (QUIC v1 Initial long header)
 		emit(bpfLD|bpfB|bpfIND, l2Off+8)
 		emit(bpfALU|bpfAND|bpfK, 0xf0)
@@ -159,6 +167,7 @@ func BuildBPFFilter(lt LinkType, tcpPorts, quicPorts []uint16) []BPFInstruction 
 			func() { emit(bpfLD|bpfH|bpfIND, l2Off) },
 		)
 	}
+	retAccept("ipv4_udp_dns_acc")
 
 	// IPv6 branch (fixed 40-byte header)
 	label("ipv6")
@@ -178,8 +187,12 @@ func BuildBPFFilter(lt LinkType, tcpPorts, quicPorts []uint16) []BPFInstruction 
 		)
 	}
 
-	// IPv6 UDP (QUIC Initial)
+	// IPv6 UDP (DNS, then QUIC Initial)
 	label("ipv6_udp")
+	emit(bpfLD|bpfH|bpfABS, l2Off+42) // dst port
+	jeq(dnsPort, "ipv6_udp_dns_acc", "")
+	emit(bpfLD|bpfH|bpfABS, l2Off+40) // src port
+	jeq(dnsPort, "ipv6_udp_dns_acc", "")
 	if len(quic) == 0 {
 		retReject("ipv6_udp_rej")
 	} else {
@@ -192,6 +205,7 @@ func BuildBPFFilter(lt LinkType, tcpPorts, quicPorts []uint16) []BPFInstruction 
 			func() { emit(bpfLD|bpfH|bpfABS, l2Off+40) },
 		)
 	}
+	retAccept("ipv6_udp_dns_acc")
 
 	// Resolve symbolic labels into relative offsets. If any conditional jump does not fit in
 	// the 8-bit forward offset (very long port lists), fall back to an accept-all program:

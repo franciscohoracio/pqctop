@@ -643,7 +643,7 @@
     p1.appendChild(el("strong", "", "Qué metadatos se leen: "));
     p1.appendChild(
       document.createTextNode(
-        "únicamente ClientHello y ServerHello de TLS, mensajes KEXINIT de SSH y paquetes Initial de QUIC para confirmar el grupo negociado, el SNI y detectar posibles downgrades."
+        "únicamente ClientHello y ServerHello de TLS, mensajes KEXINIT de SSH y paquetes Initial de QUIC para confirmar el grupo negociado, el SNI y detectar posibles downgrades; y, de las respuestas DNS sin cifrar a consultas de este equipo, solo el nombre consultado y sus direcciones, para nombrar los destinos. Los nombres DNS se guardan solo en memoria (máx. 30 min) y se borran al detener la captura."
       )
     );
     body.appendChild(p1);

@@ -86,6 +86,7 @@ type Manager struct {
 	wg           sync.WaitGroup
 	sources      []Source
 	obsCh        chan CapturedObservation
+	dnsCh        chan DNSAnswer
 	onStatusFunc func(model.CaptureStatus)
 
 	pktCount     atomic.Uint64
@@ -115,6 +116,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 			Instructions: PermissionInstructions(runtime.GOOS),
 		},
 		obsCh: make(chan CapturedObservation, 256),
+		dnsCh: make(chan DNSAnswer, 256),
 	}
 }
 
@@ -285,6 +287,9 @@ func (m *Manager) Start(ctx context.Context) model.CaptureStatus {
 				if obs := m.processPacketSafe(ext, pkt); obs != nil {
 					m.emitObservation(*obs)
 				}
+				for _, ans := range ext.TakeDNSAnswers() {
+					m.emitDNSAnswer(ans)
+				}
 			case <-expireTick.C:
 				now := m.now()
 				for _, partial := range m.expireSafe(ext, now) {
@@ -388,6 +393,20 @@ func (m *Manager) expireSafe(ext *Extractor, now time.Time) (out []CapturedObser
 // during the current capture session (expected to be zero; non-zero indicates a parser bug).
 func (m *Manager) RecoveredPanics() uint64 {
 	return m.panicCount.Load()
+}
+
+// DNSAnswers returns the channel of validated DNS answers (question name and the addresses it
+// resolved to) observed while capture is active.
+func (m *Manager) DNSAnswers() <-chan DNSAnswer {
+	return m.dnsCh
+}
+
+func (m *Manager) emitDNSAnswer(ans DNSAnswer) {
+	select {
+	case m.dnsCh <- ans:
+	default:
+		m.droppedCount.Add(1)
+	}
 }
 
 func (m *Manager) emitObservation(obs CapturedObservation) {

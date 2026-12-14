@@ -177,9 +177,15 @@ func TestBuildBPFFilterLongPortListsStayCorrect(t *testing.T) {
 			{"v4 tcp other port", buildIPv4TCPFrame(lt, local, remote, 50000, 80, 1, []byte{1}), false},
 			{"v4 quic last port", buildIPv4UDPFrame(lt, local, remote, 50000, 10059, quicInitial), true},
 			{"v4 quic not initial", buildIPv4UDPFrame(lt, local, remote, 50000, 10059, []byte{0x40, 1}), false},
-			{"v4 udp other port", buildIPv4UDPFrame(lt, local, remote, 50000, 53, quicInitial), false},
+			{"v4 udp other port", buildIPv4UDPFrame(lt, local, remote, 50000, 5353, quicInitial), false},
 			{"v6 quic last port", buildIPv6UDPFrame(lt, 50000, 10059, quicInitial), true},
-			{"v6 udp other port", buildIPv6UDPFrame(lt, 50000, 53, quicInitial), false},
+			{"v6 udp other port", buildIPv6UDPFrame(lt, 50000, 5353, quicInitial), false},
+			{"v4 dns query", buildIPv4UDPFrame(lt, local, remote, 50000, 53, []byte{0x12, 0x34, 0x01, 0x00}), true},
+			{"v4 dns response", buildIPv4UDPFrame(lt, remote, local, 53, 50000, []byte{0x12, 0x34, 0x81, 0x80}), true},
+			{"v4 dns over tcp", buildIPv4TCPFrame(lt, remote, local, 53, 50000, 1, []byte{0, 12}), true},
+			{"v4 mdns rejected", buildIPv4UDPFrame(lt, local, remote, 5353, 5353, []byte{0, 0, 0x84, 0}), false},
+			{"v6 dns query", buildIPv6UDPFrame(lt, 50000, 53, []byte{0x12, 0x34, 0x01, 0x00}), true},
+			{"v6 dns response", buildIPv6UDPFrame(lt, 53, 50000, []byte{0x12, 0x34, 0x81, 0x80}), true},
 		}
 		for _, tc := range cases {
 			got := runCBPF(t, prog, tc.pkt) != 0
@@ -309,5 +315,24 @@ func TestReadPacketSafeConvertsPanic(t *testing.T) {
 	_, err := mgr.readPacketSafe(&panicSource{wake: make(chan struct{})})
 	if !errors.Is(err, errReaderPanic) {
 		t.Fatalf("err = %v, want errReaderPanic", err)
+	}
+}
+
+func TestBuildBPFFilterDNSWithoutQUICPorts(t *testing.T) {
+	local, remote := [4]byte{10, 0, 0, 2}, [4]byte{10, 0, 0, 9}
+	for _, lt := range []LinkType{LinkTypeEthernet, LinkTypeNull, LinkTypeRaw} {
+		prog := BuildBPFFilter(lt, nil, nil)
+		if runCBPF(t, prog, buildIPv4UDPFrame(lt, remote, local, 53, 50000, []byte{1, 2, 0x81, 0x80})) == 0 {
+			t.Errorf("lt=%d: DNS response rejected with no QUIC ports", lt)
+		}
+		if runCBPF(t, prog, buildIPv6UDPFrame(lt, 50000, 53, []byte{1, 2, 1, 0})) == 0 {
+			t.Errorf("lt=%d: IPv6 DNS query rejected with no QUIC ports", lt)
+		}
+		if runCBPF(t, prog, buildIPv4UDPFrame(lt, local, remote, 50000, 443, []byte{0xc3, 0, 0, 0, 1})) != 0 {
+			t.Errorf("lt=%d: QUIC accepted with no QUIC ports", lt)
+		}
+		if runCBPF(t, prog, buildIPv4TCPFrame(lt, local, remote, 50000, 53, 1, []byte{0, 12})) == 0 {
+			t.Errorf("lt=%d: DNS over TCP rejected with no TCP ports", lt)
+		}
 	}
 }

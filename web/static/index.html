@@ -230,11 +230,13 @@
                 detectan cuando activas la captura pasiva opcional.
               </li>
               <li>
-                <strong>Captura pasiva opt-in (solo metadatos de handshake):</strong> cuando se activa con
+                <strong>Captura pasiva opt-in (solo metadatos de handshake y DNS):</strong> cuando se activa con
                 <code>--capture</code> o desde la barra superior, lee únicamente metadatos de handshake en memoria
                 (<code>ClientHello</code> y <code>ServerHello</code> de TLS, <code>KEXINIT</code> de SSH y paquetes
-                <code>Initial</code> de QUIC). Nunca descifra tráfico de aplicación, nunca escribe paquetes en disco y
-                nunca solicita elevación de privilegios.
+                <code>Initial</code> de QUIC) y, de las respuestas DNS sin cifrar a consultas del propio equipo, el
+                nombre consultado y sus direcciones, para nombrar destinos (<code>dns-observado</code>). Nunca descifra
+                tráfico de aplicación ni DNS cifrado (DoH/DoT), nunca escribe paquetes en disco y nunca solicita
+                elevación de privilegios.
               </li>
               <li>
                 <strong>Conexiones abiertas antes de activar la captura (reiniciar apps):</strong> la captura pasiva

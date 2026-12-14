@@ -83,8 +83,8 @@ func TestCoordinatorPollAndEnrichOnceSuccessAndDeduplication(t *testing.T) {
 			return map[string]string{"1.1.1.1": "one.one.one.one"}
 		}),
 		names.WithLookupBackend(fakeLookupBackend{
-			ptr: map[string][]string{"203.0.113.10": {"ssh.example.test."}},
-			fwd: map[string][]net.IPAddr{"ssh.example.test": {{IP: net.ParseIP("203.0.113.10")}}},
+			ptr: map[string][]string{"203.0.113.10": {"ssh.example.org."}},
+			fwd: map[string][]net.IPAddr{"ssh.example.org": {{IP: net.ParseIP("203.0.113.10")}}},
 		}),
 	)
 
@@ -161,8 +161,8 @@ func TestCoordinatorPollAndEnrichOnceSuccessAndDeduplication(t *testing.T) {
 	}
 
 	sshConn := byPort[22]
-	if sshConn.Hostname != "ssh.example.test" {
-		t.Errorf("SSH Hostname = %q, want ssh.example.test", sshConn.Hostname)
+	if sshConn.Hostname != "ssh.example.org" {
+		t.Errorf("SSH Hostname = %q, want ssh.example.org", sshConn.Hostname)
 	}
 	if sshConn.Verdict != model.VerdictProtegida {
 		t.Errorf("SSH Verdict = %q, want protegida", sshConn.Verdict)

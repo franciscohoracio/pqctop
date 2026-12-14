@@ -276,6 +276,52 @@ func TestStoreSetHostnamePrecedence(t *testing.T) {
 	}
 }
 
+func TestStoreSetHostnameDNSObservado(t *testing.T) {
+	st := New()
+	defer st.Close()
+
+	st.UpsertConnections([]model.Connection{
+		{PID: 1, AppName: "a", Executable: "/bin/a", RemoteIP: "1.1.1.1", RemotePort: 443, Active: true},
+	})
+	host := func() (string, model.NameSource) {
+		c := st.Snapshot().Connections[0]
+		return c.Hostname, c.NameSource
+	}
+	observed := func(name string) names.ResolvedName {
+		return names.ResolvedName{Hostname: name, Source: model.NameSourceDNSObservado, Confidence: model.NameConfidenceAlta}
+	}
+
+	// dns-observado replaces certificado, ptr and dns-cache.
+	for _, lower := range []model.NameSource{model.NameSourceCertificado, model.NameSourcePTR, model.NameSourceDNSCache} {
+		st2 := New()
+		st2.UpsertConnections([]model.Connection{{PID: 1, AppName: "a", Executable: "/bin/a", RemoteIP: "2.2.2.2", RemotePort: 443, Active: true}})
+		st2.SetHostname("2.2.2.2", names.ResolvedName{Hostname: "old.example.com", Source: lower})
+		st2.SetHostname("2.2.2.2", observed("www.youtube.com"))
+		if c := st2.Snapshot().Connections[0]; c.Hostname != "www.youtube.com" || c.NameSource != model.NameSourceDNSObservado {
+			t.Errorf("dns-observado did not replace %s: %+v", lower, c)
+		}
+		st2.Close()
+	}
+
+	// A second observed name for the same (shared) IP does not rename the connection.
+	st.SetHostname("1.1.1.1", observed("www.google.com"))
+	st.SetHostname("1.1.1.1", observed("fonts.gstatic.com"))
+	if h, src := host(); h != "www.google.com" || src != model.NameSourceDNSObservado {
+		t.Fatalf("shared IP renamed the connection: %q (%s)", h, src)
+	}
+
+	// Lower sources never replace dns-observado; sni-observado does, and dns-observado never undoes it.
+	st.SetHostname("1.1.1.1", names.ResolvedName{Hostname: "dns.example.com", Source: model.NameSourceDNSCache})
+	if h, _ := host(); h != "www.google.com" {
+		t.Fatalf("dns-cache replaced dns-observado: %q", h)
+	}
+	st.SetHostname("1.1.1.1", names.ResolvedName{Hostname: "mail.google.com", Source: model.NameSourceSNIObservado})
+	st.SetHostname("1.1.1.1", observed("www.google.com"))
+	if h, src := host(); h != "mail.google.com" || src != model.NameSourceSNIObservado {
+		t.Fatalf("dns-observado replaced sni-observado: %q (%s)", h, src)
+	}
+}
+
 func TestStoreSetClientCapabilityProtocolAndAppMatching(t *testing.T) {
 	st := New()
 	defer st.Close()

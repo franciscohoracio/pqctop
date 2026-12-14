@@ -189,6 +189,12 @@ func TestExportEdgeCasesCSVAndMarkdown(t *testing.T) {
 	if !strings.Contains(emptyMD, "Sin aplicaciones registradas") {
 		t.Errorf("expected empty-apps notice in Markdown, got:\n%s", emptyMD)
 	}
+	// Limitations name both high-confidence capture sources and the reserved-domain rule.
+	for _, want := range []string{"`sni-observado`", "`dns-observado`", "`.invalid`", "respuestas DNS sin cifrar"} {
+		if !strings.Contains(emptyMD, want) {
+			t.Errorf("Markdown limitations missing %q", want)
+		}
+	}
 
 	// CSV with TLS CipherSuite fallback + invalid cert + SSH connection; Markdown with medium confidence & blank version/support.
 	snap := model.Snapshot{

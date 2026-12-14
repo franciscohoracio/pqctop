@@ -95,3 +95,32 @@ func FuzzExtractorProcessPacket(f *testing.F) {
 		}
 	})
 }
+
+func FuzzParseDNS(f *testing.F) {
+	f.Add(newDNSMessage(0x1234, false, 0, 0).question("www.google.com", dnsTypeA).buf)
+	f.Add(newDNSMessage(0x1234, true, 0, 2).question("www.google.com", dnsTypeA).
+		cname("www.google.com", "forcesafesearch.google.com").
+		a("forcesafesearch.google.com", "216.239.38.120").buf)
+	f.Add(newDNSMessage(1, true, 0, 1).question("v6.example.org", dnsTypeAAAA).a("v6.example.org", "2001:db8::1").buf)
+	f.Add(newDNSMessage(1, true, 3, 0).question("nope.example.org", dnsTypeA).buf)
+	f.Add([]byte{0, 1, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0, 0xc0, 12})
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, msg []byte) {
+		m, ok := parseDNSMessage(msg)
+		if !ok {
+			return
+		}
+		if len(m.QName) > dnsMaxNameWireLen {
+			t.Fatalf("qname longer than %d octets: %d", dnsMaxNameWireLen, len(m.QName))
+		}
+		if len(m.Addrs) > dnsMaxAnswerRecords {
+			t.Fatalf("more addresses (%d) than the record limit", len(m.Addrs))
+		}
+		if !m.Response && len(m.Addrs) > 0 {
+			t.Fatalf("query yielded addresses")
+		}
+		if _, ok := dnsPayload(msg, true); ok && len(msg) < 2 {
+			t.Fatalf("TCP framing accepted a %d-byte segment", len(msg))
+		}
+	})
+}

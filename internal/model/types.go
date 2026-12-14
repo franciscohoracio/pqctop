@@ -199,6 +199,7 @@ type NameSource string
 
 const (
 	NameSourceSNIObservado NameSource = "sni-observado"
+	NameSourceDNSObservado NameSource = "dns-observado"
 	NameSourceDNSCache     NameSource = "dns-cache"
 	NameSourcePTR          NameSource = "ptr"
 	NameSourceCertificado  NameSource = "certificado"

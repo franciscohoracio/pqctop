@@ -39,7 +39,10 @@ type ExtractorConfig struct {
 	FlowTimeout time.Duration
 	// MaxFlows caps tracked in-flight handshakes; <= 0 uses DefaultMaxTrackedFlows.
 	MaxFlows int
-	Clock    func() time.Time
+	// MaxDNSQueries caps outgoing DNS queries awaiting a response; <= 0 uses
+	// DefaultMaxPendingDNSQueries.
+	MaxDNSQueries int
+	Clock         func() time.Time
 }
 
 type flowState struct {
@@ -82,7 +85,10 @@ type Extractor struct {
 
 	flows   map[sockets.FlowKey]*flowState
 	order   *list.List // *flowState in creation order, oldest at Front
-	evicted uint64
+	evicted uint64     // handshakes and pending DNS queries dropped because a table was full
+
+	dns    *dnsTracker
+	dnsOut []DNSAnswer // accepted DNS answers waiting for TakeDNSAnswers
 }
 
 // NewExtractor constructs a handshake Extractor.
@@ -109,6 +115,7 @@ func NewExtractor(cfg ExtractorConfig) *Extractor {
 		now:         clock,
 		flows:       make(map[sockets.FlowKey]*flowState),
 		order:       list.New(),
+		dns:         newDNSTracker(cfg.MaxDNSQueries),
 	}
 	if len(e.tlsPorts) == 0 {
 		e.tlsPorts = toPortSet([]uint16{443, 8443, 993, 995, 465, 636, 853, 5223})
@@ -173,6 +180,11 @@ func (e *Extractor) ProcessPacket(raw RawPacket) *CapturedObservation {
 		ts = e.now()
 	}
 
+	if (pkt.Proto == ipProtoUDP || pkt.Proto == ipProtoTCP) && (pkt.SrcPort == dnsPort || pkt.DstPort == dnsPort) {
+		e.processDNS(pkt, raw.Direction, ts)
+		return nil
+	}
+
 	switch pkt.Proto {
 	case ipProtoTCP:
 		return e.processTCP(pkt, raw.Direction, ts)
@@ -183,13 +195,15 @@ func (e *Extractor) ProcessPacket(raw RawPacket) *CapturedObservation {
 	}
 }
 
-// Expire checks all tracked flows against the 10-second handshake timeout, discards their
+// Expire drops DNS queries left unanswered for DNSQueryWindow, checks all tracked flows
+// against the 10-second handshake timeout, discards their
 // reassembly buffers, and emits partial observations when a ClientHello or client KEXINIT
 // was seen without a server response.
 func (e *Extractor) Expire(now time.Time) []CapturedObservation {
 	if now.IsZero() {
 		now = e.now()
 	}
+	e.dns.expire(now)
 	var partials []CapturedObservation
 	for key, fs := range e.flows {
 		if now.Sub(fs.createdAt) < e.flowTimeout {

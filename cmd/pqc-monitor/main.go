@@ -138,7 +138,7 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	fs.BoolVar(&cfg.JSONMode, "json", false, "emitir snapshot en JSON por stdout y salir sin levantar la GUI")
 	fs.BoolVar(&cfg.CBOMMode, "cbom", false, "emitir inventario criptográfico CBOM CycloneDX 1.6 por stdout y salir sin levantar la GUI")
 	fs.BoolVar(&cfg.Anonymize, "anonymize", false, "con --cbom, sustituir el nombre del equipo y el directorio personal de las rutas para compartir el CBOM")
-	fs.BoolVar(&cfg.Capture, "capture", false, "activar captura pasiva opcional de metadatos de handshake (en memoria, sin elevación)")
+	fs.BoolVar(&cfg.Capture, "capture", false, "activar captura pasiva opcional de metadatos de handshake y DNS (en memoria, sin elevación)")
 	fs.StringVar(&cfg.QUICPortsRaw, "quic-ports", "443", "lista separada por comas de puertos UDP a inspeccionar como QUIC")
 	fs.StringVar(&cfg.FailOnRaw, "fail-on", "", "lista de veredictos separados por comas que provocan código de salida 3")
 	fs.DurationVar(&cfg.Duration, "duration", 0, "duración de observación antes de emitir --json o --cbom (p. ej. 30s, 1m)")

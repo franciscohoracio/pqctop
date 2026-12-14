@@ -333,10 +333,10 @@ func ExportMarkdown(snap model.Snapshot) []byte {
 	}
 
 	fmt.Fprintf(&b, "## Limitaciones\n\n")
-	fmt.Fprintf(&b, "- **Capacidad estimada vs. negociación observada:** por defecto pqc-monitor mide la capacidad del servidor mediante sondeo y estima la del cliente (`protegida` es **probable**). La negociación real solo se confirma (`observada`) cuando se activa la captura pasiva opcional (`--capture` o interruptor en la GUI), limitada en memoria a metadatos de handshake.\n")
+	fmt.Fprintf(&b, "- **Capacidad estimada vs. negociación observada:** por defecto pqc-monitor mide la capacidad del servidor mediante sondeo y estima la del cliente (`protegida` es **probable**). La negociación real solo se confirma (`observada`) cuando se activa la captura pasiva opcional (`--capture` o interruptor en la GUI), limitada en memoria a metadatos de handshake y a nombres y direcciones de respuestas DNS sin cifrar.\n")
 	fmt.Fprintf(&b, "- **QUIC / HTTP/3 (UDP):** en macOS y Linux se descubren sockets UDP conectados hacia los puertos QUIC configurados; en Windows requieren la captura pasiva activa.\n")
 	fmt.Fprintf(&b, "- **Sin elevación de privilegios:** la herramienta nunca pide privilegios de administrador; los procesos protegidos o de otros usuarios aparecen como `sin acceso`.\n")
-	fmt.Fprintf(&b, "- **Nombres de host aproximados:** en macOS y Linux los nombres obtenidos por PTR o certificado son aproximados (`≈`); el SNI observado por captura tiene confianza alta.\n")
+	fmt.Fprintf(&b, "- **Nombres de host aproximados:** en macOS y Linux los nombres obtenidos por PTR o certificado son aproximados (`≈`); con captura activa, el SNI observado (`sni-observado`) y las respuestas DNS sin cifrar observadas (`dns-observado`) tienen confianza alta. Los nombres de dominios reservados (`.invalid`, `.test`, `.example`, `.localhost`, `.local`) se descartan.\n")
 	fmt.Fprintf(&b, "- **Sondeos SSH:** cierran antes de autenticar, pero dejan entradas `[preauth]` en el log del servidor remoto.\n")
 
 	return []byte(b.String())

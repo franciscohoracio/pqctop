@@ -389,6 +389,8 @@ func buildNpcapFilterExpr(cfg ManagerConfig) string {
 		}
 		parts = append(parts, fmt.Sprintf("(udp and (%s) and (udp[8] & 0xf0 == 0xc0))", strings.Join(pExpr, " or ")))
 	}
+	// Plain DNS queries and responses, used only to name destinations.
+	parts = append(parts, fmt.Sprintf("((udp or tcp) and port %d)", dnsPort))
 	return strings.Join(parts, " or ")
 }
 

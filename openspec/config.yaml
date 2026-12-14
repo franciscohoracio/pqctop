@@ -13,7 +13,7 @@ context: |
   Restricciones de diseño:
   - Go >= 1.26; Wails v2 (webview nativo del SO, CGO para la capa de escritorio
     y compilación nativa por SO en CI/Release); paquetes internal/* portables sin cgo.
-  - Sin permisos de administrador, sin drivers, sin captura de paquetes por defecto; captura opt-in solo de metadatos de handshake, en memoria y sin elevación, sin MITM.
+  - Sin permisos de administrador, sin drivers, sin captura de paquetes por defecto; captura opt-in solo de metadatos de handshake y de nombres/direcciones de respuestas DNS sin cifrar, en memoria y sin elevación, sin MITM.
   - Dependencias mínimas: wails/v2, gopsutil/v4, golang.org/x/sys, howett.net/plist; resto stdlib.
   - UI: HTML/CSS/JS vanilla embebido con embed.FS, sin build de Node; modo web local opcional (--web).
   - Todo local: sin telemetría; solo se contactan destinos que las apps ya contactaron.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"pqc-monitor/internal/model"
@@ -28,5 +29,22 @@ func TestWindowsCaptureUnavailableWithoutNpcap(t *testing.T) {
 	}
 	if st.Reason != "Npcap no instalado" {
 		t.Errorf("Reason = %q, want %q", st.Reason, "Npcap no instalado")
+	}
+}
+
+func TestBuildNpcapFilterExprIncludesDNS(t *testing.T) {
+	expr := buildNpcapFilterExpr(ManagerConfig{TLSPorts: []uint16{443}, QUICPorts: []uint16{443}})
+	want := []string{
+		"(tcp and (port 443))",
+		"(udp and (port 443) and (udp[8] & 0xf0 == 0xc0))",
+		"((udp or tcp) and port 53)",
+	}
+	for _, w := range want {
+		if !strings.Contains(expr, w) {
+			t.Errorf("filter %q missing %q", expr, w)
+		}
+	}
+	if strings.Count(expr, " or ((udp or tcp) and port 53)") != 1 {
+		t.Errorf("DNS clause must be OR-ed exactly once: %q", expr)
 	}
 }

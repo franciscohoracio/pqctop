@@ -840,6 +840,8 @@ func normalizeClientProto(proto string) string {
 func nameSourceRank(src model.NameSource) int {
 	switch src {
 	case model.NameSourceSNIObservado:
+		return 5
+	case model.NameSourceDNSObservado:
 		return 4
 	case model.NameSourceDNSCache:
 		return 3
@@ -852,6 +854,13 @@ func nameSourceRank(src model.NameSource) int {
 	}
 }
 
+// shouldReplaceName reports whether a name from source next may replace one from current.
+// Equal ranks replace (fresher data wins), except between two observed DNS answers: an IP
+// shared by many names (CDNs, Google front ends) would otherwise rename an existing connection
+// every time any other domain resolving to that IP is looked up.
 func shouldReplaceName(current, next model.NameSource) bool {
+	if current == model.NameSourceDNSObservado && next == model.NameSourceDNSObservado {
+		return false
+	}
 	return nameSourceRank(next) >= nameSourceRank(current)
 }
