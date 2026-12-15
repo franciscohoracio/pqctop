@@ -43,6 +43,16 @@ Descarga el paquete de tu sistema desde GitHub Releases (`pqc-monitor.app` para 
 shasum -a 256 -c checksums.txt --ignore-missing
 ```
 
+**Linux — requiere WebKitGTK 4.1:** el binario usa la biblioteca WebKitGTK del sistema, que no viene incluida en el paquete. En Debian (comprobado en Debian 13 `arm64`) y Ubuntu instálala con:
+
+```bash
+sudo apt update && sudo apt install -y libwebkit2gtk-4.1-0
+```
+
+> Si al abrirlo aparece `error while loading shared libraries: libwebkit2gtk-4.1.so.0`, falta esta biblioteca. También la necesitan los modos sin ventana (`--web`, `--json`, `--cbom` y `probe`), porque es el mismo binario. Los paquetes `-dev` solo hacen falta para compilar.
+>
+> Los binarios se compilan en una versión reciente de Ubuntu. Si tu distribución es más antigua y aparece ``version `GLIBC_2.xx' not found``, compila desde el código fuente.
+
 **macOS — instalación sin cuenta de Apple Developer (coste 0):** el proyecto no paga firma ni notarización. El bundle se firma en modo *ad-hoc* y se instala sin cuarentena con:
 
 ```bash
