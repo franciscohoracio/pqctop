@@ -10,21 +10,21 @@ Aplicación de escritorio open source (Apache-2.0) multiplataforma (**macOS, Win
 - Descubre conexiones salientes **TCP** y **QUIC/HTTP3 (UDP)** (sockets UDP conectados en macOS y Linux; vía captura pasiva en Windows) y las atribuye a su aplicación y PID, conservando un historial durante la sesión.
 - Sondea activamente los servidores **TLS**, **QUIC v1** y **SSH** de esos destinos para detectar soporte de intercambio de claves híbrido post-cuántico (como `X25519MLKEM768` o `mlkem768x25519-sha256`), y marca por puerto los protocolos en texto claro.
 - Ofrece un modo opcional de **captura pasiva de metadatos de handshake y DNS** (`--capture` o interruptor en la GUI, desactivado por defecto), en memoria y sin elevación de privilegios, para confirmar el grupo/KEX realmente negociado (`observada`), obtener el SNI real, nombrar destinos a partir de las respuestas DNS sin cifrar y detectar posibles *downgrades*.
-- Estima la capacidad PQC de las aplicaciones locales (binarios Go vía `debug/buildinfo`, cliente OpenSSH vía `-V` y base de conocimiento embebida `data/apps.json`), priorizando la capacidad observada cuando la captura está activa.
-- Combina ambos lados en un veredicto accionable con evidencia (`protegida`, `posible-downgrade`, `actualiza-app`, `servidor-listo`, `sin-pqc-proveedor`, `legacy`, `sin-cifrar` o `indeterminado`), con exportación nativa a **JSON**, **CSV**, **Markdown** y **CBOM CycloneDX 1.6 (`.cdx.json`)**, modo servidor web opcional (`--web`) y CLI para CI (`--json`, `--cbom`, `--fail-on`, `--duration`, `probe`).
+- Estima la capacidad PQC de las aplicaciones locales (binarios Go vía `debug/buildinfo` separando versión de la app y runtime, apps Electron por su versión incluida, cliente OpenSSH vía `-V` y base de conocimiento embebida `data/apps.json` con Brave y Opera), priorizando la capacidad observada cuando la captura está activa.
+- Combina ambos lados en un veredicto accionable con evidencia (`protegida`, `posible-downgrade`, `actualiza-app`, `servidor-listo`, `sin-pqc-proveedor`, `legacy`, `sin-cifrar` o `indeterminado`), con hallazgos por app y responsable (`usuario`, `proveedor`, `verificar`), causa y siguiente paso de cada conexión indeterminada, prueba manual aplicable a un destino de la sesión, y exportación nativa a **JSON**, **CSV**, **Markdown** y **CBOM CycloneDX 1.6 (`.cdx.json`)**, modo servidor web opcional (`--web`) y CLI para CI (`--json`, `--cbom`, `--fail-on`, `--duration`, `probe`).
 - Funciona completamente en local: sin telemetría, sin MITM y sin guardar paquetes en disco.
 
 ## Capturas
 
-**Detalle de una aplicación:** ruta del ejecutable, fuente de la capacidad del cliente y cada destino con transporte, protocolo, grupo/KEX, evidencia (`estimada`/`observada`) y acción recomendada.
+**Detalle de una aplicación:** ruta del ejecutable, versión de la app separada de su runtime, fuente de la capacidad (como enlace cuando es una URL), hallazgos agrupados por responsable («Puedes arreglarlo tú», «Depende del proveedor», «Por verificar») y destinos agrupados por nombre con su peor veredicto, transporte, protocolo, grupo/KEX, evidencia, vencimiento del certificado y acción recomendada.
 
 ![Panel de detalle de una aplicación con sus destinos](docs/screenshots/gui-app-detail.png)
 
-**Conexiones:** una fila por conexión con transporte (TCP/QUIC), protocolo, grupo KEX negociado, certificado o banner, estado del servidor y del cliente, veredicto y filtros rápidos (sin PQC, protegidas, actualiza la app, posible downgrade).
+**Conexiones:** una fila por conexión con transporte (TCP/QUIC), protocolo, grupo KEX negociado, certificado o banner, estado del servidor y del cliente, veredicto y filtros rápidos (sin PQC, protegidas, actualiza la app, posible downgrade e indeterminadas). Cada conexión indeterminada indica su causa y su siguiente paso, y las tarjetas de resumen abren directamente la vista filtrada. Bajo las tarjetas se muestra la línea de procedencia de la sesión.
 
 ![Vista de conexiones con transporte, KEX y veredicto](docs/screenshots/gui-connections.png)
 
-**Probar host:** sondeo bajo demanda de cualquier `host[:puerto]` por TLS, SSH o QUIC, con historial de la sesión.
+**Probar host:** sondeo bajo demanda de cualquier `host[:puerto]` por TLS, SSH o QUIC, con historial de la sesión. Al abrirlo desde una conexión indeterminada se puede aplicar el resultado al destino de origen (o cancelar la asociación); la prueba se conecta a la IP y puerto de la conexión y envía el nombre indicado como SNI.
 
 ![Prueba manual de cloudflare.com negociando X25519MLKEM768](docs/screenshots/gui-probe.png)
 
@@ -146,6 +146,18 @@ go run ./cmd/pqc-monitor probe --json --quic cloudflare.com
 
 > **Cambio incompatible (JSON v0.2.0):** los snapshots `--json` y la exportación JSON añaden el veredicto `posible-downgrade` y los campos `transport`, `local_port`, `evidence`, `observation` y `capture`. El CSV añade las columnas `transporte` y `evidencia` al final.
 
+> **Cambio incompatible (JSON, acción y claridad):** en binarios Go, `client.version` y `client.min_version` dejan de contener la versión del compilador Go. La versión del runtime pasa a `client.runtime_version` y `client.runtime_min_version` (con `client.runtime: "Go"` o `"Electron"`), mientras que `client.version` y `client.min_version` son solo de la aplicación. El CBOM y las exportaciones leen la versión de la app, por lo que en apps Go sin versión de módulo el componente `application` ya no declara la versión de Go. Los scripts que leían `client.version` en apps Go deben usar los campos de runtime.
+
+**Campos JSON nuevos y criterios actualizados:**
+
+- `apps[].findings[]`: un hallazgo por cada veredicto distinto de `protegida`, en orden de severidad, con `verdict`, `count`, `destinations` (hasta tres destinos como `nombre:puerto` o `IP:puerto`, sin duplicados y ordenados), `more_destinations`, `action` y `owner` (`usuario`, `proveedor` o `verificar`).
+- `apps[].action`: describe el peor veredicto con alcance (`N de M destinos (...): acción`); si hay un hallazgo `actualiza-app` peor oculto, añade `Además: ...`. Es el mismo texto que usan la GUI, Markdown y JSON.
+- `summary.apps_to_update`: ahora cuenta **toda app con al menos un destino `actualiza-app`**, aunque su peor veredicto sea otro (por ejemplo, `sin-cifrar`). Puede ser mayor que antes con los mismos datos.
+- `connections[].indeterminate_cause`: causa única de una conexión `indeterminado`: `pendiente`, `excluido`, `no-auditado`, `falta-nombre` (rechazo sin SNI) o `error`. Las conexiones determinadas no llevan causa. La acción incluye el siguiente paso correspondiente.
+- `summary.indeterminate_by_cause`: recuento de conexiones indeterminadas por causa; la suma es igual a `summary.indeterminate_connections`.
+- `apps[].client.runtime`, `runtime_version` y `runtime_min_version`: runtime que sirvió para estimar la capacidad (`Go` o `Electron`) y su versión/mínimo. Los consejos de `actualiza-app` piden, según el caso, una versión compilada con Go 1.24 o superior o basada en Electron 34 o superior, sin presentar la versión del runtime como versión de la app.
+- `connections[].name_source: "usuario"`: nombre aplicado desde una prueba manual a un destino de la sesión. Tiene prioridad entre `dns-observado` y `dns-cache`; su confianza es `alta` si el certificado es válido para ese nombre y `aproximada` si no (SSH, QUIC o certificado no verificado). `POST /api/probe` acepta `apply_to: {"ip", "port", "transport"}` y añade `applied` y `apply_reason` a la respuesta; sin `apply_to` la respuesta no cambia.
+
 ### Modo servidor web local opcional (`--web`)
 
 Si quieres usar la interfaz desde el navegador o en un entorno sin entorno gráfico:
@@ -196,9 +208,9 @@ Sondea uno o varios hosts en paralelo (por TLS/SSH o por QUIC v1 si se indica `-
 - activos `cryptographic-asset` de tipo `algorithm` (primitiva `kem`/`key-agree`/`signature` y `nistQuantumSecurityLevel`: 0 clásico, 3 ML-KEM-768, 5 ML-KEM-1024; `sntrup761` omite el nivel y marca `pqc-monitor:pqc=true`), `protocol` (QUIC representado como `tls` 1.3 con `pqc-monitor:transport=quic`, veredicto y evidencia) y `certificate`;
 - grafo `dependencies` determinista y sin `bom-ref` duplicados.
 
-Disponible desde el botón **CBOM** en la GUI, en `/api/export?format=cbom` en modo `--web`, y por `stdout` con `--cbom`.
+Disponible desde el menú **Exportar → CBOM** en la GUI, en `/api/export?format=cbom` en modo `--web`, y por `stdout` con `--cbom`.
 
-**CBOM anónimo.** El botón **CBOM anónimo**, `/api/export?format=cbom&anonymize=1` o `--cbom --anonymize` sustituyen el nombre del equipo por `equipo-anonimo` y el prefijo del directorio personal de las rutas (`/Users/<usuario>`, `/home/<usuario>`, `C:\Users\<usuario>`) por `~`, y añaden `pqc-monitor:anonymized=true` en `metadata`. El resto del inventario es idéntico: **no elimina** destinos, direcciones IP, nombres SNI/DNS, certificados, nombres de aplicaciones ni rutas fuera del directorio personal. Revísalo antes de compartirlo fuera de la organización.
+**CBOM anónimo.** La opción **Exportar → CBOM anónimo**, `/api/export?format=cbom&anonymize=1` o `--cbom --anonymize` sustituyen el nombre del equipo por `equipo-anonimo` y el prefijo del directorio personal de las rutas (`/Users/<usuario>`, `/home/<usuario>`, `C:\Users\<usuario>`) por `~`, y añaden `pqc-monitor:anonymized=true` en `metadata`. El resto del inventario es idéntico: **no elimina** destinos, direcciones IP, nombres SNI/DNS, certificados, nombres de aplicaciones ni rutas fuera del directorio personal. Revísalo antes de compartirlo fuera de la organización.
 
 ## Procedencia y seguridad de las exportaciones
 
@@ -273,10 +285,13 @@ Cuando una aplicación mantiene una conexión SSH abierta hacia el puerto `22`, 
 - **Nombres de host aproximados:** sin captura pasiva (en macOS y Linux), los nombres se resuelven mediante PTR validado o certificado (confianza aproximada, marcados con `≈`). Los nombres de dominios reservados que nunca resuelven en Internet (`.invalid`, `.test`, `.example`, `.localhost`, `.local`) se descartan: por ejemplo, los frontales de Google responden a un sondeo sin SNI con un certificado `invalid2.invalid`, y esos destinos se muestran solo con su IP. Con captura activa, el SNI observado tiene confianza `alta` (si el cliente usa ECH, el SNI externo se marca como frontal ECH).
 - **Nombres por DNS observado:** con captura activa, una respuesta DNS sin cifrar a una consulta del propio equipo nombra con confianza `alta` (`dns-observado`) las conexiones hacia sus direcciones. Solo se acepta si corresponde a una consulta observada (mismo identificador, servidor, puertos y nombre, en menos de 5 s). Los nombres se guardan solo en memoria (máx. 30 min y 4096 IPs), se borran al detener la captura y nunca se exportan si no corresponden a una conexión. No funciona con DNS cifrado (DoH en el navegador, DoT, iCloud Private Relay, DNS de una VPN) ni con resoluciones hechas antes de activar la captura o servidas desde la caché del sistema. Si varias webs comparten una IP, el nombre es el de la resolución más reciente cuando se vio la conexión, no necesariamente el de esa conexión; solo el SNI identifica la conexión concreta.
 - **Bibliotecas TLS enlazadas dinámicamente:** sin captura activa, la capacidad de clientes que dependen de OpenSSL, Schannel o SecureTransport sin entrada en la base de conocimiento aparece como `desconocido`. Con captura activa, la capacidad real se observa directamente en sus handshakes.
+- **Estimación de apps Electron:** sin entrada en la base de conocimiento ni captura, se estima leyendo la versión de Electron que distribuye la app (umbral 34: Electron 34 usa Chromium 132 y activa X25519MLKEM768 por defecto). Se asigna confianza `media` (marcada con `≈`), porque el código Node del proceso principal puede usar una pila TLS distinta de la de Chromium o la app puede desactivar el grupo; si la captura observa lo contrario, prevalece lo observado. En **macOS** se lee `CFBundleVersion` de `Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/Info.plist` en el bundle `.app` más externo (también para procesos auxiliares dentro del bundle). En **Windows y Linux** se lee el archivo `version` junto al ejecutable solo si también existe `resources/app.asar` o `resources/app`; en la práctica funciona cuando el empaquetador incluye esos archivos, y si falta `version` la capacidad queda en `desconocido`. Una entrada aplicable de `data/apps.json` con versión legible prevalece sobre la estimación de Electron.
+- **Versión de apps Go:** se separa la versión de la app (metadato del SO o versión publicada del módulo principal, descartando `(devel)` y pseudoversiones) de la versión del compilador, que se guarda en `client.runtime_version`. Los consejos de actualización para binarios Go piden una versión compilada con Go 1.24 o superior, no «la versión 1.24» de la app. Si la app Go no declara versión de módulo, `client.version` queda vacía y el CBOM no declara la versión de Go como versión de la aplicación.
+- **Prueba manual aplicada:** una prueba asociada a un destino de la sesión contacta únicamente la IP y el puerto de esa conexión, ignora la caché, respeta las exclusiones y valida que el nombre sea un DNS válido (se rechaza una IP como nombre y un destino ajeno a la sesión sin abrir conexiones). El nombre del usuario queda en memoria durante la sesión y se usa en sondeos posteriores y en conexiones nuevas al mismo destino, salvo que un SNI o DNS observado tenga mayor prioridad.
 
 ## Contribuir a la base de conocimiento (`data/apps.json`)
 
-La detección de aplicaciones conocidas se apoya en [`data/apps.json`](data/apps.json), que se embebe en el binario y se puede extender o sobrescribir localmente con `--apps-db <ruta>`.
+La detección de aplicaciones conocidas se apoya en [`data/apps.json`](data/apps.json), que se embebe en el binario y se puede extender o sobrescribir localmente con `--apps-db <ruta>`. Incluye Chrome, Edge, Firefox, Safari, Brave (1.73.86+, Chromium 131) y Opera (116+, Chromium 131) además de OpenSSH; solo se añaden entradas cuya versión mínima esté respaldada por una fuente verificable (una entrada dudosa es peor que un `desconocido`).
 
 Para añadir o actualizar una entrada mediante Pull Request:
 

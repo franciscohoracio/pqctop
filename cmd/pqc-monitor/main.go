@@ -404,8 +404,9 @@ func runLocalServerWithContext(ctx context.Context, cfg cliConfig, stdout, stder
 	go coord.runBackground(ctx)
 
 	handler := server.NewHandler(server.Config{
-		Store:     st,
-		Scheduler: sched,
+		Store:            st,
+		Scheduler:        sched,
+		ProbeDestination: coord.ProbeDestination,
 		SetCapture: func(enabled bool) model.CaptureStatus {
 			return coord.SetCapture(ctx, enabled)
 		},

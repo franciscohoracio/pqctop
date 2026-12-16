@@ -183,15 +183,18 @@ const (
 
 // ClientCapability holds the estimated or observed PQC capability of a local application.
 type ClientCapability struct {
-	Protocol   string           `json:"protocol,omitempty"`
-	Support    ClientSupport    `json:"support"`
-	Confidence ClientConfidence `json:"confidence,omitempty"`
-	Source     string           `json:"source"`
-	SourceURL  string           `json:"source_url,omitempty"`
-	AppName    string           `json:"app_name,omitempty"`
-	Version    string           `json:"version,omitempty"`
-	MinVersion string           `json:"min_version,omitempty"`
-	Algorithm  string           `json:"algorithm,omitempty"`
+	Protocol          string           `json:"protocol,omitempty"`
+	Support           ClientSupport    `json:"support"`
+	Confidence        ClientConfidence `json:"confidence,omitempty"`
+	Source            string           `json:"source"`
+	SourceURL         string           `json:"source_url,omitempty"`
+	AppName           string           `json:"app_name,omitempty"`
+	Version           string           `json:"version,omitempty"`
+	MinVersion        string           `json:"min_version,omitempty"`
+	Runtime           string           `json:"runtime,omitempty"`
+	RuntimeVersion    string           `json:"runtime_version,omitempty"`
+	RuntimeMinVersion string           `json:"runtime_min_version,omitempty"`
+	Algorithm         string           `json:"algorithm,omitempty"`
 }
 
 // NameSource describes how a destination hostname was obtained.
@@ -200,6 +203,7 @@ type NameSource string
 const (
 	NameSourceSNIObservado NameSource = "sni-observado"
 	NameSourceDNSObservado NameSource = "dns-observado"
+	NameSourceUsuario      NameSource = "usuario"
 	NameSourceDNSCache     NameSource = "dns-cache"
 	NameSourcePTR          NameSource = "ptr"
 	NameSourceCertificado  NameSource = "certificado"
@@ -294,6 +298,14 @@ type ProbeResult struct {
 	Pending     bool      `json:"pending,omitempty"`
 }
 
+// AppliedProbeResult is a probe result associated with a session destination, including
+// whether it was applied and why.
+type AppliedProbeResult struct {
+	ProbeResult
+	Applied     bool   `json:"applied"`
+	ApplyReason string `json:"apply_reason,omitempty"`
+}
+
 // Connection represents a deduplicated (app, host, port, transport) session observation.
 type Connection struct {
 	PID                int32            `json:"pid"`
@@ -319,7 +331,18 @@ type Connection struct {
 	Verdict            Verdict          `json:"verdict"`
 	VerdictLabel       string           `json:"verdict_label,omitempty"`
 	VerdictReason      string           `json:"verdict_reason,omitempty"`
+	IndeterminateCause string           `json:"indeterminate_cause,omitempty"`
 	Action             string           `json:"action,omitempty"`
+}
+
+// Finding describes an aggregated problem for an application for one verdict.
+type Finding struct {
+	Verdict          Verdict  `json:"verdict"`
+	Count            int      `json:"count"`
+	Destinations     []string `json:"destinations"`
+	MoreDestinations int      `json:"more_destinations,omitempty"`
+	Action           string   `json:"action"`
+	Owner            string   `json:"owner"`
 }
 
 // AppSummary aggregates verdicts and counts for a single application.
@@ -331,21 +354,23 @@ type AppSummary struct {
 	DestinationCount int              `json:"destination_count"`
 	WorstVerdict     Verdict          `json:"worst_verdict"`
 	VerdictCounts    map[Verdict]int  `json:"verdict_counts"`
+	Findings         []Finding        `json:"findings"`
 	Action           string           `json:"action"`
 }
 
 // Summary contains top-level dashboard and report metrics.
 type Summary struct {
-	AppsSeen                      int     `json:"apps_seen"`
-	TotalConnections              int     `json:"total_connections"`
-	ProtectedConnections          int     `json:"protected_connections"`
-	ConfirmedProtectedConnections int     `json:"confirmed_protected_connections"`
-	ProtectedPercent              float64 `json:"protected_percent"`
-	AppsToUpdate                  int     `json:"apps_to_update"`
-	DestinationsWithoutPQC        int     `json:"destinations_without_pqc"`
-	PossibleDowngradeConnections  int     `json:"possible_downgrade_connections"`
-	IndeterminateConnections      int     `json:"indeterminate_connections"`
-	CoveragePercent               float64 `json:"coverage_percent"`
+	AppsSeen                      int            `json:"apps_seen"`
+	TotalConnections              int            `json:"total_connections"`
+	ProtectedConnections          int            `json:"protected_connections"`
+	ConfirmedProtectedConnections int            `json:"confirmed_protected_connections"`
+	ProtectedPercent              float64        `json:"protected_percent"`
+	AppsToUpdate                  int            `json:"apps_to_update"`
+	DestinationsWithoutPQC        int            `json:"destinations_without_pqc"`
+	PossibleDowngradeConnections  int            `json:"possible_downgrade_connections"`
+	IndeterminateConnections      int            `json:"indeterminate_connections"`
+	IndeterminateByCause          map[string]int `json:"indeterminate_by_cause"`
+	CoveragePercent               float64        `json:"coverage_percent"`
 }
 
 // Snapshot is the full JSON payload emitted by --json, /api/snapshot, and JSON export.

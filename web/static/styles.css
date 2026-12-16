@@ -1275,3 +1275,340 @@ code {
   opacity: 0;
   pointer-events: none;
 }
+
+/* Summary cards as shortcuts */
+.card-button {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  width: 100%;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+
+.card-button:hover {
+  border-color: var(--accent);
+}
+
+.card-button:active {
+  transform: translateY(1px);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.provenance-line {
+  margin: -8px 0 18px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+/* Export menu */
+.export-menu-wrap {
+  position: relative;
+  display: inline-block;
+}
+
+.export-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 50;
+  min-width: 290px;
+  max-width: min(360px, 88vw);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22);
+}
+
+.export-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.export-item:hover,
+.export-item:focus-visible {
+  background: var(--accent-soft);
+}
+
+.export-item strong {
+  font-size: 0.86rem;
+}
+
+.export-item span {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+/* Apps toolbar and sortable headers */
+.apps-toolbar {
+  justify-content: flex-start;
+}
+
+.sort-btn {
+  font: inherit;
+  font-size: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sort-btn:hover {
+  color: var(--text);
+}
+
+th[aria-sort="ascending"] .sort-btn::after {
+  content: "▲";
+  font-size: 0.62rem;
+}
+
+th[aria-sort="descending"] .sort-btn::after {
+  content: "▼";
+  font-size: 0.62rem;
+}
+
+.sort-btn:focus-visible {
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.app-name-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+}
+
+.system-app-row .app-name-btn {
+  font-weight: 500;
+}
+
+.app-name-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Hide the action column while the detail drawer is open */
+.apps-layout.with-detail .apps-table .col-action {
+  display: none;
+}
+
+/* Detail findings and destination groups */
+.detail-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.findings-group h4 {
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+
+.finding-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.finding-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.finding-dests,
+.finding-action {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.finding-action {
+  color: var(--text);
+}
+
+.dest-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dest-group {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.dest-group-toggle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dest-group-toggle:hover {
+  background: var(--surface-alt);
+}
+
+.dest-group-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  word-break: break-all;
+}
+
+.dest-group-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.dest-group-count {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.dest-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.dest-group-body .dest-card {
+  background: var(--surface);
+}
+
+/* Name source, indeterminate causes and certificate expiry */
+.name-source-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--c-servidor);
+  background: var(--c-servidor-bg);
+}
+
+.indet-detail {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  white-space: normal;
+}
+
+.indet-cause {
+  font-weight: 600;
+}
+
+.cert-expiry-warning {
+  color: var(--c-actualiza);
+  font-weight: 600;
+}
+
+.cert-expiry-expired {
+  color: var(--c-legacy);
+  font-weight: 700;
+}
+
+/* Probe association notice */
+.probe-apply-notice {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 0.84rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.probe-apply-notice.not-applied {
+  border-color: var(--c-actualiza);
+  background: var(--c-actualiza-bg);
+}
+
+.probe-apply-notice.applied {
+  border-color: var(--c-protegida);
+  background: var(--c-protegida-bg);
+}
+
+.detail-source-link {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.export-menu.hidden,
+.probe-apply-notice.hidden {
+  display: none;
+}

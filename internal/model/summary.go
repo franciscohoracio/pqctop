@@ -1,12 +1,16 @@
 package model
 
 import (
+	"fmt"
+	"net"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 // AggregateApps groups connections by application, computes each app's worst verdict
-// and per-verdict counts, and sorts apps from most severe to least severe.
+// and per-verdict counts, builds findings and composes the recommended action, and sorts
+// apps from most severe to least severe.
 func AggregateApps(conns []Connection) []AppSummary {
 	type appBucket struct {
 		appName          string
@@ -14,6 +18,8 @@ func AggregateApps(conns []Connection) []AppSummary {
 		client           ClientCapability
 		verdicts         []Verdict
 		reasons          map[Verdict]string
+		causes           map[Verdict]string
+		destinations     map[Verdict]map[string]struct{}
 		allProtConfirmed bool
 		hasProt          bool
 	}
@@ -35,6 +41,8 @@ func AggregateApps(conns []Connection) []AppSummary {
 				executable:       c.Executable,
 				client:           c.Client,
 				reasons:          make(map[Verdict]string),
+				causes:           make(map[Verdict]string),
+				destinations:     make(map[Verdict]map[string]struct{}),
 				allProtConfirmed: true,
 			}
 			buckets[key] = b
@@ -57,6 +65,17 @@ func AggregateApps(conns []Connection) []AppSummary {
 		if c.VerdictReason != "" && b.reasons[c.Verdict] == "" {
 			b.reasons[c.Verdict] = c.VerdictReason
 		}
+		if c.IndeterminateCause != "" && b.causes[c.Verdict] == "" {
+			b.causes[c.Verdict] = c.IndeterminateCause
+		}
+		if b.destinations[c.Verdict] == nil {
+			b.destinations[c.Verdict] = make(map[string]struct{})
+		}
+		host := c.RemoteIP
+		if c.Hostname != "" {
+			host = c.Hostname
+		}
+		b.destinations[c.Verdict][net.JoinHostPort(host, strconv.Itoa(int(c.RemotePort)))] = struct{}{}
 	}
 
 	apps := make([]AppSummary, 0, len(buckets))
@@ -66,6 +85,61 @@ func AggregateApps(conns []Connection) []AppSummary {
 		if worst == VerdictProtegida && b.hasProt && b.allProtConfirmed {
 			ev = EvidenceObservada
 		}
+		findings := make([]Finding, 0)
+		for _, v := range AllVerdicts() {
+			if v == VerdictProtegida {
+				continue
+			}
+			count := 0
+			for _, cv := range b.verdicts {
+				if cv == v {
+					count++
+				}
+			}
+			if count == 0 {
+				continue
+			}
+			dests := sortedSet(b.destinations[v])
+			shown := dests
+			more := 0
+			if len(shown) > 3 {
+				more = len(shown) - 3
+				shown = shown[:3]
+			}
+			cause := ""
+			if v == VerdictIndeterminado {
+				cause = b.causes[v]
+				if cause == "" {
+					cause = CauseError
+				}
+			}
+			findings = append(findings, Finding{
+				Verdict:          v,
+				Count:            count,
+				Destinations:     shown,
+				MoreDestinations: more,
+				Action:           RecommendedActionForClient(v, EvidenceEstimada, b.appName, b.client, cause, b.reasons[v]),
+				Owner:            FindingOwner(v),
+			})
+		}
+
+		var action string
+		if len(findings) == 0 {
+			action = RecommendedActionForClient(worst, ev, b.appName, b.client, "", b.reasons[worst])
+		} else {
+			first := findings[0]
+			action = fmt.Sprintf("%d de %d destinos (%s): %s",
+				first.Count, len(b.verdicts), formatFindingDestinations(first), first.Action)
+			if worst != VerdictActualizaApp {
+				for _, f := range findings[1:] {
+					if f.Verdict == VerdictActualizaApp {
+						action += " Además: " + f.Action
+						break
+					}
+				}
+			}
+		}
+
 		apps = append(apps, AppSummary{
 			AppName:          b.appName,
 			Executable:       b.executable,
@@ -74,7 +148,8 @@ func AggregateApps(conns []Connection) []AppSummary {
 			DestinationCount: len(b.verdicts),
 			WorstVerdict:     worst,
 			VerdictCounts:    CountVerdicts(b.verdicts),
-			Action:           RecommendedActionWithEvidence(worst, ev, b.appName, b.client.MinVersion, b.reasons[worst]),
+			Findings:         findings,
+			Action:           action,
 		})
 	}
 
@@ -91,6 +166,30 @@ func AggregateApps(conns []Connection) []AppSummary {
 	})
 
 	return apps
+}
+
+func sortedSet(m map[string]struct{}) []string {
+	if len(m) == 0 {
+		return []string{}
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func formatFindingDestinations(f Finding) string {
+	s := strings.Join(f.Destinations, ", ")
+	if f.MoreDestinations > 0 {
+		if s != "" {
+			s += fmt.Sprintf(" y %d más", f.MoreDestinations)
+		} else {
+			s = fmt.Sprintf("%d más", f.MoreDestinations)
+		}
+	}
+	return s
 }
 
 func clientRank(c ClientCapability) int {
@@ -110,12 +209,13 @@ func clientRank(c ClientCapability) int {
 // Only VerdictProtegida counts toward ProtectedConnections and ProtectedPercent.
 func ComputeSummary(apps []AppSummary, conns []Connection) Summary {
 	s := Summary{
-		AppsSeen:         len(apps),
-		TotalConnections: len(conns),
+		AppsSeen:             len(apps),
+		TotalConnections:     len(conns),
+		IndeterminateByCause: make(map[string]int),
 	}
 
 	for _, app := range apps {
-		if app.WorstVerdict == VerdictActualizaApp {
+		if app.VerdictCounts[VerdictActualizaApp] > 0 || (app.VerdictCounts == nil && app.WorstVerdict == VerdictActualizaApp) {
 			s.AppsToUpdate++
 		}
 	}
@@ -131,6 +231,11 @@ func ComputeSummary(apps []AppSummary, conns []Connection) Summary {
 			s.PossibleDowngradeConnections++
 		case VerdictIndeterminado:
 			s.IndeterminateConnections++
+			cause := c.IndeterminateCause
+			if cause == "" {
+				cause = IndeterminateCauseOf(c.Probe)
+			}
+			s.IndeterminateByCause[cause]++
 		}
 		if IsWithoutPQC(c.Verdict) {
 			s.DestinationsWithoutPQC++

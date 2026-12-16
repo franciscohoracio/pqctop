@@ -45,8 +45,8 @@ var pqcTLSCurveNames = map[string]struct{}{
 }
 
 var pqcSSHKEX = map[string]struct{}{
-	"mlkem768x25519-sha256":             {},
-	"sntrup761x25519-sha512":            {},
+	"mlkem768x25519-sha256":              {},
+	"sntrup761x25519-sha512":             {},
 	"sntrup761x25519-sha512@openssh.com": {},
 }
 
@@ -333,6 +333,54 @@ func IsWithoutPQC(v Verdict) bool {
 	}
 }
 
+// Indeterminate cause identifiers (pqc-verdict spec).
+const (
+	CausePendiente   = "pendiente"
+	CauseExcluido    = "excluido"
+	CauseNoAuditado  = "no-auditado"
+	CauseFaltaNombre = "falta-nombre"
+	CauseError       = "error"
+)
+
+// Finding owner identifiers (pqc-verdict spec).
+const (
+	OwnerUsuario   = "usuario"
+	OwnerProveedor = "proveedor"
+	OwnerVerificar = "verificar"
+)
+
+// IndeterminateCauseOf derives the single cause of an indeterminate verdict from its probe.
+// The first matching rule wins: pending, excluded, not audited, missing SNI, error.
+func IndeterminateCauseOf(probe *ProbeResult) string {
+	if probe == nil || probe.Pending {
+		return CausePendiente
+	}
+	switch probe.ServerState {
+	case ServerStateExcluido:
+		return CauseExcluido
+	case ServerStateNoAuditado:
+		return CauseNoAuditado
+	}
+	if probe.SNIRequired {
+		return CauseFaltaNombre
+	}
+	return CauseError
+}
+
+// FindingOwner returns who is responsible for resolving a finding with the given verdict.
+func FindingOwner(v Verdict) string {
+	switch v {
+	case VerdictActualizaApp, VerdictPosibleDowngrade, VerdictSinCifrar:
+		return OwnerUsuario
+	case VerdictSinPQCProveedor, VerdictLegacy:
+		return OwnerProveedor
+	case VerdictServidorListo, VerdictIndeterminado:
+		return OwnerVerificar
+	default:
+		return OwnerVerificar
+	}
+}
+
 // RecommendedAction returns an actionable Spanish message for an estimated verdict.
 func RecommendedAction(verdict Verdict, appName, minVersion, reason string) string {
 	return RecommendedActionWithEvidence(verdict, EvidenceEstimada, appName, minVersion, reason)
@@ -341,8 +389,20 @@ func RecommendedAction(verdict Verdict, appName, minVersion, reason string) stri
 // RecommendedActionWithEvidence returns an actionable Spanish message for a verdict,
 // reflecting whether protection was observed or estimated.
 func RecommendedActionWithEvidence(verdict Verdict, evidence Evidence, appName, minVersion, reason string) string {
+	return recommendedAction(verdict, evidence, appName, ClientCapability{MinVersion: minVersion}, "", reason)
+}
+
+// RecommendedActionForClient returns the actionable message for a verdict using the client
+// capability (app version, runtime version) and optional indeterminate cause.
+func RecommendedActionForClient(verdict Verdict, evidence Evidence, appName string, client ClientCapability, cause, reason string) string {
+	return recommendedAction(verdict, evidence, appName, client, cause, reason)
+}
+
+func recommendedAction(verdict Verdict, evidence Evidence, appName string, client ClientCapability, cause, reason string) string {
 	app := strings.TrimSpace(appName)
-	minVer := strings.TrimSpace(minVersion)
+	minVer := strings.TrimSpace(client.MinVersion)
+	runtime := strings.TrimSpace(client.Runtime)
+	runtimeMin := strings.TrimSpace(client.RuntimeMinVersion)
 
 	switch verdict {
 	case VerdictProtegida:
@@ -357,11 +417,32 @@ func RecommendedActionWithEvidence(verdict Verdict, evidence Evidence, appName, 
 		if app != "" {
 			target = app
 		}
+		if runtime != "" && runtimeMin != "" {
+			switch strings.ToLower(runtime) {
+			case "go":
+				return fmt.Sprintf("Actualiza %s a una versión compilada con Go %s o superior para aprovechar la PQC del servidor.", target, runtimeMin)
+			case "electron":
+				return fmt.Sprintf("Actualiza %s a una versión basada en Electron %s o superior para aprovechar la PQC del servidor.", target, runtimeMin)
+			default:
+				return fmt.Sprintf("Actualiza %s a una versión creada con %s %s o superior para aprovechar la PQC del servidor.", target, runtime, runtimeMin)
+			}
+		}
 		if minVer != "" {
 			return fmt.Sprintf("Actualiza %s a la versión %s o superior para aprovechar la PQC del servidor.", target, minVer)
 		}
 		return fmt.Sprintf("Actualiza %s a una versión con soporte PQC.", target)
 	case VerdictServidorListo:
+		if runtime != "" && runtimeMin != "" {
+			switch strings.ToLower(runtime) {
+			case "go":
+				return fmt.Sprintf("El servidor soporta PQC, pero se desconoce si esta aplicación lo aprovecha; comprueba que esté compilada con Go %s o superior.", runtimeMin)
+			case "electron":
+				return fmt.Sprintf("El servidor soporta PQC, pero se desconoce si esta aplicación lo aprovecha; comprueba que esté basada en Electron %s o superior.", runtimeMin)
+			}
+		}
+		if minVer != "" {
+			return fmt.Sprintf("El servidor soporta PQC, pero se desconoce si esta aplicación lo aprovecha; comprueba que la versión sea %s o superior.", minVer)
+		}
 		return "El servidor soporta PQC, pero se desconoce si esta aplicación lo aprovecha; verifica si está actualizada."
 	case VerdictSinPQCProveedor:
 		return "El servidor aún no soporta PQC; la acción depende del proveedor."
@@ -370,11 +451,32 @@ func RecommendedActionWithEvidence(verdict Verdict, evidence Evidence, appName, 
 	case VerdictSinCifrar:
 		return "Conexión en texto claro sin cifrado; migra a un protocolo cifrado si está disponible."
 	case VerdictIndeterminado:
+		base := "No se pudo determinar el estado PQC del destino."
 		if strings.TrimSpace(reason) != "" {
-			return fmt.Sprintf("Estado indeterminado (%s).", reason)
+			base = fmt.Sprintf("Estado indeterminado (%s).", reason)
 		}
-		return "No se pudo determinar el estado PQC del destino."
+		if step := indeterminateNextStep(cause); step != "" {
+			return base + " " + step
+		}
+		return base
 	default:
 		return "No se pudo determinar el estado PQC del destino."
+	}
+}
+
+func indeterminateNextStep(cause string) string {
+	switch cause {
+	case CausePendiente:
+		return "Espera a que termine el sondeo."
+	case CauseExcluido:
+		return "La exclusión la puso la configuración; no se propone sondearlo."
+	case CauseNoAuditado:
+		return "El puerto no se audita; puedes comprobarlo con la prueba manual."
+	case CauseFaltaNombre:
+		return "Indica el nombre del servicio para poder sondearlo."
+	case CauseError:
+		return "Espera al reintento automático o prueba con un nombre."
+	default:
+		return ""
 	}
 }

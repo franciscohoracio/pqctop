@@ -5,9 +5,19 @@
       "name": "Google Chrome",
       "protocol": "tls",
       "executables": {
-        "windows": ["chrome.exe"],
-        "darwin": ["Google Chrome", "Google Chrome Helper", "Google Chrome Helper (Aperitif)"],
-        "linux": ["chrome", "google-chrome", "google-chrome-stable"]
+        "windows": [
+          "chrome.exe"
+        ],
+        "darwin": [
+          "Google Chrome",
+          "Google Chrome Helper",
+          "Google Chrome Helper (Aperitif)"
+        ],
+        "linux": [
+          "chrome",
+          "google-chrome",
+          "google-chrome-stable"
+        ]
       },
       "min_version": "131",
       "algorithm": "X25519MLKEM768",
@@ -15,13 +25,45 @@
       "verified": "2026-12-12"
     },
     {
+      "id": "brave",
+      "name": "Brave",
+      "protocol": "tls",
+      "executables": {
+        "windows": [
+          "brave.exe"
+        ],
+        "darwin": [
+          "Brave Browser",
+          "Brave Browser Helper"
+        ],
+        "linux": [
+          "brave-browser",
+          "brave"
+        ]
+      },
+      "min_version": "1.73.86",
+      "algorithm": "X25519MLKEM768",
+      "source": "https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-support/",
+      "verified": "2026-12-16",
+      "notes": "Brave 1.73.86 (Chromium 131) activa X25519MLKEM768 por defecto."
+    },
+    {
       "id": "microsoft-edge",
       "name": "Microsoft Edge",
       "protocol": "tls",
       "executables": {
-        "windows": ["msedge.exe"],
-        "darwin": ["Microsoft Edge", "Microsoft Edge Helper"],
-        "linux": ["msedge", "microsoft-edge", "microsoft-edge-stable"]
+        "windows": [
+          "msedge.exe"
+        ],
+        "darwin": [
+          "Microsoft Edge",
+          "Microsoft Edge Helper"
+        ],
+        "linux": [
+          "msedge",
+          "microsoft-edge",
+          "microsoft-edge-stable"
+        ]
       },
       "min_version": "131",
       "algorithm": "X25519MLKEM768",
@@ -29,13 +71,44 @@
       "verified": "2026-12-12"
     },
     {
+      "id": "opera",
+      "name": "Opera",
+      "protocol": "tls",
+      "executables": {
+        "windows": [
+          "opera.exe"
+        ],
+        "darwin": [
+          "Opera",
+          "Opera Helper"
+        ],
+        "linux": [
+          "opera"
+        ]
+      },
+      "min_version": "116",
+      "algorithm": "X25519MLKEM768",
+      "source": "https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-support/",
+      "verified": "2026-12-16",
+      "notes": "Opera 116 (Chromium 131) activa X25519MLKEM768 por defecto."
+    },
+    {
       "id": "mozilla-firefox",
       "name": "Mozilla Firefox",
       "protocol": "tls",
       "executables": {
-        "windows": ["firefox.exe"],
-        "darwin": ["firefox", "Firefox"],
-        "linux": ["firefox", "firefox-bin", "firefox-esr"]
+        "windows": [
+          "firefox.exe"
+        ],
+        "darwin": [
+          "firefox",
+          "Firefox"
+        ],
+        "linux": [
+          "firefox",
+          "firefox-bin",
+          "firefox-esr"
+        ]
       },
       "min_version": "132",
       "algorithm": "X25519MLKEM768",
@@ -47,7 +120,9 @@
       "name": "Safari",
       "protocol": "tls",
       "executables": {
-        "darwin": ["Safari"]
+        "darwin": [
+          "Safari"
+        ]
       },
       "min_version": "26",
       "algorithm": "X25519MLKEM768",
@@ -59,9 +134,15 @@
       "name": "OpenSSH",
       "protocol": "ssh",
       "executables": {
-        "windows": ["ssh.exe"],
-        "darwin": ["ssh"],
-        "linux": ["ssh"]
+        "windows": [
+          "ssh.exe"
+        ],
+        "darwin": [
+          "ssh"
+        ],
+        "linux": [
+          "ssh"
+        ]
       },
       "min_version": "9.9",
       "algorithm": "mlkem768x25519-sha256",

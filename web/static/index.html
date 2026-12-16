@@ -23,12 +23,30 @@
           <button type="button" id="capture-toggle" class="btn btn-secondary btn-small">Activar captura</button>
         </div>
         <span id="sse-status" class="status-pill status-connecting" role="status" aria-live="polite">Conectando…</span>
-        <div class="export-group" role="group" aria-label="Exportar inventario">
-          <button type="button" class="btn btn-secondary" data-export="json">JSON</button>
-          <button type="button" class="btn btn-secondary" data-export="csv">CSV</button>
-          <button type="button" class="btn btn-secondary" data-export="md">Markdown</button>
-          <button type="button" class="btn btn-secondary" data-export="cbom" title="Exportar CycloneDX 1.6 CBOM (.cdx.json)">CBOM</button>
-          <button type="button" class="btn btn-secondary" data-export="cbom-anon" title="CBOM sin el nombre del equipo ni el directorio personal de las rutas, para compartir fuera de la organización">CBOM anónimo</button>
+        <div class="export-menu-wrap">
+          <button type="button" id="export-toggle" class="btn btn-secondary" aria-haspopup="true" aria-expanded="false" aria-controls="export-menu" data-key="export-toggle">Exportar</button>
+          <div id="export-menu" class="export-menu hidden" role="menu" aria-label="Formatos de exportación">
+            <button type="button" class="export-item" role="menuitem" data-export="json" data-key="export-json">
+              <strong>JSON</strong>
+              <span>Snapshot completo de la sesión para automatizar o archivar.</span>
+            </button>
+            <button type="button" class="export-item" role="menuitem" data-export="csv" data-key="export-csv">
+              <strong>CSV</strong>
+              <span>Una fila por conexión, compatible con hojas de cálculo.</span>
+            </button>
+            <button type="button" class="export-item" role="menuitem" data-export="md" data-key="export-md">
+              <strong>Markdown</strong>
+              <span>Reporte legible con resumen, procedencia y aplicaciones por riesgo.</span>
+            </button>
+            <button type="button" class="export-item" role="menuitem" data-export="cbom" data-key="export-cbom" title="Exportar CycloneDX 1.6 CBOM (.cdx.json)">
+              <strong>CBOM</strong>
+              <span>CycloneDX 1.6 Cryptographic Bill of Materials de la sesión.</span>
+            </button>
+            <button type="button" class="export-item" role="menuitem" data-export="cbom-anon" data-key="export-cbom-anon" title="CBOM sin el nombre del equipo ni el directorio personal de las rutas, para compartir fuera de la organización">
+              <strong>CBOM anónimo</strong>
+              <span>CBOM sin nombre de equipo ni rutas personales, para compartir fuera de la organización.</span>
+            </button>
+          </div>
         </div>
       </div>
     </header>
@@ -36,37 +54,39 @@
     <div id="capture-banner" class="capture-banner hidden" role="alert"></div>
 
     <section class="summary-grid" aria-label="Resumen de la sesión">
-      <article class="card">
+      <button type="button" class="card card-button" data-card-action="apps-all" data-key="card:apps-all">
         <span class="card-label">Apps vistas</span>
         <strong id="metric-apps-seen" class="card-value">0</strong>
         <span id="metric-total-conns" class="card-hint">0 conexiones</span>
-      </article>
-      <article class="card card-ok">
+      </button>
+      <button type="button" class="card card-button card-ok" data-card-action="conn-protected" data-key="card:conn-protected">
         <span class="card-label">Protegidas</span>
         <strong id="metric-protected-pct" class="card-value">0 %</strong>
         <span id="metric-protected-count" class="card-hint">0/0 protegidas (0 confirmadas)</span>
-      </article>
-      <article class="card card-warn">
+      </button>
+      <button type="button" class="card card-button card-warn" data-card-action="apps-update" data-key="card:apps-update">
         <span class="card-label">Apps por actualizar</span>
         <strong id="metric-apps-update" class="card-value">0</strong>
-        <span class="card-hint">Servidor listo, cliente antiguo</span>
-      </article>
-      <article class="card card-danger">
+        <span class="card-hint">Con algún destino que pide actualizar</span>
+      </button>
+      <button type="button" class="card card-button card-danger" data-card-action="conn-no-pqc" data-key="card:conn-no-pqc">
         <span class="card-label">Destinos sin PQC</span>
         <strong id="metric-without-pqc" class="card-value">0</strong>
         <span id="metric-without-pqc-hint" class="card-hint">Proveedor, legacy o sin cifrar</span>
-      </article>
-      <article class="card card-downgrade">
+      </button>
+      <button type="button" class="card card-button card-downgrade" data-card-action="conn-downgrade" data-key="card:conn-downgrade">
         <span class="card-label">Posible downgrade</span>
         <strong id="metric-downgrades" class="card-value">0</strong>
         <span class="card-hint">Grupo clásico pese a soporte PQC</span>
-      </article>
-      <article class="card">
+      </button>
+      <button type="button" class="card card-button" data-card-action="conn-indeterminate" data-key="card:conn-indeterminate">
         <span class="card-label">Cobertura</span>
         <strong id="metric-coverage-pct" class="card-value">0 %</strong>
-        <span id="metric-indeterminate-count" class="card-hint">Veredictos determinados</span>
-      </article>
+        <span id="metric-indeterminate-count" class="card-hint">No hay indeterminadas</span>
+      </button>
     </section>
+
+    <p id="provenance-line" class="provenance-line" role="status" aria-live="polite">Procedencia: esperando datos de la sesión…</p>
 
     <nav class="tabs" role="tablist" aria-label="Vistas principales">
       <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="apps">Apps</button>
@@ -82,18 +102,28 @@
           <div class="table-card">
             <div class="panel-header">
               <h2>Aplicaciones ordenadas por riesgo</h2>
-              <span class="panel-note">Haz clic en una app para ver sus destinos</span>
+              <span class="panel-note">Haz clic en una app o pulsa Intro para ver sus destinos</span>
+            </div>
+            <div class="toolbar apps-toolbar">
+              <input id="apps-search" class="search-input" type="search" placeholder="Buscar por app, ejecutable o destino…" aria-label="Buscar aplicaciones">
+              <div class="filter-group" role="group" aria-label="Filtrar aplicaciones">
+                <button type="button" class="filter-pill active" data-app-filter="all" data-key="app-filter-all">Todas</button>
+                <button type="button" class="filter-pill" data-app-filter="update" data-key="app-filter-update">Por actualizar</button>
+                <button type="button" class="filter-pill" data-app-filter="user" data-key="app-filter-user">Puedes actuar tú</button>
+              </div>
+              <button type="button" id="apps-sort-risk" class="btn btn-secondary btn-small hidden" data-key="apps-sort-risk">Ordenar por riesgo</button>
+              <button type="button" id="apps-clear-filters" class="btn btn-secondary btn-small hidden" data-key="apps-clear-filters">Quitar filtros</button>
             </div>
             <div class="table-wrap">
               <table class="data-table apps-table" aria-label="Aplicaciones">
                 <thead>
                   <tr>
-                    <th class="col-app">Aplicación</th>
-                    <th class="col-version">Versión</th>
+                    <th class="col-app" data-sort-col="name"><button type="button" class="sort-btn" data-sort="name" data-key="sort-name">Aplicación</button></th>
+                    <th class="col-version" data-sort-col="version"><button type="button" class="sort-btn" data-sort="version" data-key="sort-version">Versión</button></th>
                     <th class="col-client">Capacidad cliente</th>
-                    <th class="col-dests">Destinos</th>
+                    <th class="col-dests" data-sort-col="dests"><button type="button" class="sort-btn" data-sort="dests" data-key="sort-dests">Destinos</button></th>
                     <th class="col-dist">Distribución</th>
-                    <th class="col-verdict">Peor veredicto</th>
+                    <th class="col-verdict" data-sort-col="verdict"><button type="button" class="sort-btn" data-sort="verdict" data-key="sort-verdict">Peor veredicto</button></th>
                     <th class="col-action">Acción recomendada</th>
                   </tr>
                 </thead>
@@ -125,6 +155,7 @@
               </div>
               <code id="detail-path" class="detail-path-value"></code>
             </div>
+            <div id="detail-findings" class="detail-findings"></div>
             <div id="detail-list" class="detail-list"></div>
           </aside>
         </div>
@@ -141,6 +172,7 @@
               <button type="button" class="filter-pill" data-filter="protected">Solo protegidas</button>
               <button type="button" class="filter-pill" data-filter="update">Actualiza la app</button>
               <button type="button" class="filter-pill" data-filter="downgrade">Posible downgrade</button>
+              <button type="button" class="filter-pill" data-filter="indeterminate">Indeterminadas</button>
             </div>
           </div>
           <div class="table-wrap">
@@ -181,6 +213,7 @@
               </label>
               <button type="submit" id="probe-submit" class="btn btn-primary">Probar</button>
             </form>
+            <div id="probe-apply-notice" class="probe-apply-notice hidden" role="status"></div>
             <p id="probe-hint" class="probe-hint hidden"></p>
             <div id="probe-result" class="probe-result hidden"></div>
           </div>
@@ -290,6 +323,54 @@
               <li>
                 <strong>Windows (Npcap):</strong> instala <a href="https://npcap.com" target="_blank" rel="noopener">Npcap</a>
                 dejando <strong>desmarcada</strong> la opción <em>"Restrict Npcap driver's access to Administrators only"</em>.
+              </li>
+            </ul>
+          </article>
+
+          <article class="help-card help-card-wide">
+            <h2>Cómo leer hallazgos, acciones, causas y nombres</h2>
+            <ul class="help-list">
+              <li>
+                <strong>Apps por actualizar:</strong> la tarjeta y el resumen cuentan toda aplicación con
+                <strong>al menos un destino</strong> <code>actualiza-app</code>, aunque otro destino tenga un veredicto peor
+                (por ejemplo, <code>sin-cifrar</code>). La acción de la app añade «Además» con el consejo de actualización cuando
+                ese consejo no es su peor veredicto.
+              </li>
+              <li>
+                <strong>Acción con alcance y responsables:</strong> cada hallazgo indica cuántos destinos afecta y los nombra.
+                En el detalle se agrupan por responsable: «Puedes arreglarlo tú» (<code>usuario</code>: actualización,
+                posible downgrade o texto claro), «Depende del proveedor» (<code>proveedor</code>: sin PQC o protocolo obsoleto)
+                y «Por verificar» (<code>verificar</code>: servidor listo o indeterminado).
+              </li>
+              <li>
+                <strong>Causas de un veredicto indeterminado:</strong> se asigna una única causa en este orden:
+                <code>pendiente</code> (sondeo aún sin resultado), <code>excluido</code> (lo excluyó la configuración y no se
+                propone sondearlo), <code>no-auditado</code> (el puerto no se audita; puede probarse con la prueba manual),
+                <code>falta-nombre</code> (el servidor rechazó el sondeo sin SNI; indica el nombre del servicio) y
+                <code>error</code> (espera el reintento automático o prueba con un nombre). Cada conexión muestra su causa y su
+                siguiente paso.
+              </li>
+              <li>
+                <strong>Nombre indicado por el usuario:</strong> al aplicar una prueba manual a un destino de la sesión, el
+                nombre queda con fuente <code>usuario</code>, con confianza <code>alta</code> si el certificado es válido para
+                ese nombre y <code>aproximada</code> en otro caso (por ejemplo SSH o QUIC). Se usa como SNI en los sondeos
+                posteriores y para conexiones nuevas al mismo destino; un SNI o DNS observado tiene mayor prioridad.
+              </li>
+              <li>
+                <strong>Estimación por runtime (Go y Electron):</strong> la versión de la app se muestra separada de la versión
+                de su runtime. En binarios Go la versión del compilador ya no es la versión de la app y los consejos piden una
+                versión compilada con Go 1.24 o superior. Las apps Electron se estiman por la versión de Electron incluida
+                (Electron 34 o superior soporta X25519MLKEM768) con confianza <code>media</code> (<code>≈</code>), y esa
+                estimación puede quedar por detrás de la pila TLS del proceso Node o desactivada por la app.
+              </li>
+              <li>
+                <strong>Vencimiento del certificado:</strong> el detalle muestra la fecha de vencimiento y los días restantes,
+                destacando certificados vencidos o que vencen en 30 días o menos; el vencimiento no modifica el veredicto PQC.
+              </li>
+              <li>
+                <strong>Fuente y procedencia:</strong> la fuente de la capacidad de la base de conocimiento se muestra como
+                enlace en el detalle; la línea de procedencia bajo las tarjetas resume conexiones observadas y estimadas,
+                tiempo de captura y destinos sondeados, con los mismos datos que el reporte exportado.
               </li>
             </ul>
           </article>

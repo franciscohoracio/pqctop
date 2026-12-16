@@ -41,6 +41,7 @@ func newTestDesktopApp(t *testing.T) *DesktopApp {
 				Protocol:    "tls",
 				SNI:         sni,
 				ServerState: model.ServerStatePQC,
+				TLSVersion:  model.TLSVersion13,
 				CurveID:     model.CurveX25519MLKEM768,
 				CurveName:   "X25519MLKEM768",
 			}
@@ -62,6 +63,7 @@ func newTestDesktopApp(t *testing.T) *DesktopApp {
 				Protocol:    "tls",
 				SNI:         sni,
 				ServerState: model.ServerStatePQC,
+				TLSVersion:  model.TLSVersion13,
 				CurveID:     model.CurveX25519MLKEM768,
 				CurveName:   "X25519MLKEM768",
 			}

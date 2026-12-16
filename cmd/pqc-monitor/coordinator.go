@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +34,11 @@ type appProtoKey struct {
 	proto string
 }
 
+type userNameEntry struct {
+	name       string
+	confidence model.NameConfidence
+}
+
 type pendingObservation struct {
 	obs        capture.CapturedObservation
 	receivedAt time.Time
@@ -49,6 +58,7 @@ type coordinator struct {
 
 	mu          sync.Mutex
 	inFlightDst map[destKey]struct{}
+	userNames   map[destKey]userNameEntry
 	pendingObs  []pendingObservation
 	obsLoopOnce sync.Once
 	capCancel   context.CancelFunc
@@ -84,6 +94,7 @@ func newCoordinator(
 		now:            time.Now,
 		pendingTimeout: defaultPendingAttrTimeout,
 		inFlightDst:    make(map[destKey]struct{}),
+		userNames:      make(map[destKey]userNameEntry),
 	}
 }
 
@@ -417,6 +428,128 @@ func needsDowngradeConfirmation(obs model.Observation) bool {
 	return false
 }
 
+// ProbeDestination validates and runs a manual probe associated with a session destination.
+// On a classified result it persists the user-provided name for future probes and applies both
+// name and probe to the destination connections where the user source wins by precedence.
+func (c *coordinator) ProbeDestination(ctx context.Context, ip string, port uint16, transport, hostname string) (model.ProbeResult, bool, string, error) {
+	if c.sched == nil {
+		return model.ProbeResult{}, false, "", fmt.Errorf("scheduler no configurado")
+	}
+	if c.st == nil {
+		return model.ProbeResult{}, false, "", fmt.Errorf("almacén de sesión no configurado")
+	}
+	targetIP := normalizeDestIP(ip)
+	if targetIP == "" || port == 0 {
+		return model.ProbeResult{}, false, "", fmt.Errorf("destino inválido: indica IP y puerto")
+	}
+	tr := normalizeCoordTransport(transport)
+	host, err := normalizeUserHostname(hostname)
+	if err != nil {
+		return model.ProbeResult{}, false, "", err
+	}
+	if !c.destinationExists(targetIP, port, tr) {
+		return model.ProbeResult{}, false, "", fmt.Errorf("el destino %s no está en la sesión", net.JoinHostPort(targetIP, strconv.Itoa(int(port))))
+	}
+
+	res := c.sched.ProbeDestination(ctx, targetIP, port, host, tr)
+	state, _ := model.ClassifyServer(res)
+	if state != model.ServerStatePQC && state != model.ServerStateClasico && state != model.ServerStateLegacy {
+		reason := "el sondeo no clasificó el servidor"
+		if strings.TrimSpace(res.Error) != "" {
+			reason = "el sondeo falló: " + res.Error
+		} else if res.SNIRequired {
+			reason = "el servidor rechazó el sondeo sin nombre"
+		} else if strings.TrimSpace(res.Reason) != "" {
+			reason = res.Reason
+		}
+		return res, false, reason, nil
+	}
+
+	confidence := model.NameConfidenceAproximada
+	if res.Certificate != nil && res.Certificate.Valid {
+		confidence = model.NameConfidenceAlta
+	}
+	dk := destKey{ip: targetIP, port: port, transport: tr}
+	prev, hadPrev := c.getUserName(dk)
+	c.setUserName(dk, userNameEntry{name: host, confidence: confidence})
+	if !c.st.ApplyProbeToDestination(targetIP, port, tr, host, res) {
+		if hadPrev {
+			c.setUserName(dk, prev)
+		} else {
+			c.deleteUserName(dk)
+		}
+		return res, false, "otra conexión al mismo destino tiene un nombre de mayor precedencia", nil
+	}
+	return res, true, "resultado aplicado a " + net.JoinHostPort(targetIP, strconv.Itoa(int(port))), nil
+}
+
+func (c *coordinator) destinationExists(ip string, port uint16, transport string) bool {
+	snap := c.st.Snapshot()
+	for _, sc := range snap.Connections {
+		if normalizeDestIP(sc.RemoteIP) == ip && sc.RemotePort == port && normalizeCoordTransport(sc.Transport) == transport {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeDestIP(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.Unmap().String()
+	}
+	return s
+}
+
+func normalizeUserHostname(raw string) (string, error) {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+	if h == "" {
+		return "", fmt.Errorf("indica el nombre del servicio")
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return "", fmt.Errorf("indica el nombre del servicio, no una dirección IP")
+	}
+	if strings.HasPrefix(h, "*.") || !names.IsValidDNSName(h) {
+		return "", fmt.Errorf("el nombre %q no es un nombre DNS válido", raw)
+	}
+	return h, nil
+}
+
+func (c *coordinator) getUserName(dk destKey) (userNameEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.userNames[dk]
+	return e, ok
+}
+
+func (c *coordinator) setUserName(dk destKey, e userNameEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.userNames == nil {
+		c.userNames = make(map[destKey]userNameEntry)
+	}
+	c.userNames[dk] = e
+}
+
+func (c *coordinator) deleteUserName(dk destKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.userNames, dk)
+}
+
+func (c *coordinator) userNameSnapshot() map[destKey]userNameEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[destKey]userNameEntry, len(c.userNames))
+	for k, v := range c.userNames {
+		out[k] = v
+	}
+	return out
+}
+
 // pollAndEnrichOnce executes one poll and enriches all connections concurrently.
 // It waits until all enrichment finishes or ctx expires.
 func (c *coordinator) pollAndEnrichOnce(ctx context.Context) error {
@@ -448,12 +581,23 @@ func (c *coordinator) enrich(ctx context.Context, conns []model.Connection) {
 
 	// Collect any already-known observed SNIs from the store so probes use them.
 	snapNow := c.st.Snapshot()
+	userNames := c.userNameSnapshot()
 	observedSNIByDest := make(map[destKey]string)
+	observedDNSByDest := make(map[destKey]string)
 	for _, sc := range snapNow.Connections {
-		if sc.NameSource == model.NameSourceSNIObservado && sc.Hostname != "" && !sc.ECHFront {
-			dk := destKey{ip: sc.RemoteIP, port: sc.RemotePort, transport: normalizeCoordTransport(sc.Transport)}
-			if _, ok := observedSNIByDest[dk]; !ok {
-				observedSNIByDest[dk] = sc.Hostname
+		dk := destKey{ip: normalizeDestIP(sc.RemoteIP), port: sc.RemotePort, transport: normalizeCoordTransport(sc.Transport)}
+		switch sc.NameSource {
+		case model.NameSourceSNIObservado:
+			if sc.Hostname != "" && !sc.ECHFront {
+				if _, ok := observedSNIByDest[dk]; !ok {
+					observedSNIByDest[dk] = sc.Hostname
+				}
+			}
+		case model.NameSourceDNSObservado:
+			if sc.Hostname != "" {
+				if _, ok := observedDNSByDest[dk]; !ok {
+					observedDNSByDest[dk] = sc.Hostname
+				}
 			}
 		}
 	}
@@ -464,6 +608,7 @@ func (c *coordinator) enrich(ctx context.Context, conns []model.Connection) {
 		uniqueIPs[conn.RemoteIP] = struct{}{}
 	}
 	resolvedByIP := make(map[string]string, len(uniqueIPs))
+	resolvedSourceByIP := make(map[string]model.NameSource, len(uniqueIPs))
 	var resMu sync.Mutex
 	var nameWG sync.WaitGroup
 	nameSem := make(chan struct{}, 16)
@@ -482,6 +627,7 @@ func (c *coordinator) enrich(ctx context.Context, conns []model.Connection) {
 				c.st.SetHostname(targetIP, rn)
 				resMu.Lock()
 				resolvedByIP[targetIP] = rn.Hostname
+				resolvedSourceByIP[targetIP] = rn.Source
 				resMu.Unlock()
 			}
 		}(ip)
@@ -492,14 +638,29 @@ func (c *coordinator) enrich(ctx context.Context, conns []model.Connection) {
 	uniqueDests := make(map[destKey]string)
 	for _, conn := range conns {
 		tr := normalizeCoordTransport(conn.Transport)
-		dk := destKey{ip: conn.RemoteIP, port: conn.RemotePort, transport: tr}
-		if _, exists := uniqueDests[dk]; !exists {
-			host := observedSNIByDest[dk]
-			if host == "" {
-				host = resolvedByIP[conn.RemoteIP]
-			}
-			uniqueDests[dk] = host
+		ip := normalizeDestIP(conn.RemoteIP)
+		dk := destKey{ip: ip, port: conn.RemotePort, transport: tr}
+		if _, exists := uniqueDests[dk]; exists {
+			continue
 		}
+		entry, hasUser := userNames[dk]
+		if hasUser && entry.name != "" {
+			c.st.SetDestinationHostname(ip, conn.RemotePort, tr, entry.name, model.NameSourceUsuario, entry.confidence)
+		}
+		host := observedSNIByDest[dk]
+		if host == "" {
+			host = observedDNSByDest[dk]
+		}
+		if host == "" && resolvedSourceByIP[conn.RemoteIP] == model.NameSourceDNSObservado {
+			host = resolvedByIP[conn.RemoteIP]
+		}
+		if host == "" && hasUser {
+			host = entry.name
+		}
+		if host == "" {
+			host = resolvedByIP[conn.RemoteIP]
+		}
+		uniqueDests[dk] = host
 	}
 
 	uniqueApps := make(map[appProtoKey]struct{})
@@ -531,6 +692,9 @@ func (c *coordinator) enrich(ctx context.Context, conns []model.Connection) {
 			defer c.clearInFlight(target)
 
 			res := c.sched.ProbeWithTransport(ctx, target.ip, target.port, host, target.transport)
+			if entry, ok := c.getUserName(target); ok && !strings.EqualFold(entry.name, host) {
+				return
+			}
 			c.st.SetProbeResult(target.ip, target.port, res)
 		}(dk, hostname)
 	}

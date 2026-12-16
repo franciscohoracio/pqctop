@@ -20,12 +20,13 @@ type cacheKey struct {
 // Detector estimates local application PQC capability using the knowledge base,
 // OS-native version resources, Go debug/buildinfo, and OpenSSH -V, cached by (exePath, mtime).
 type Detector struct {
-	kb         *KnowledgeBase
-	goos       string
-	detectGo   func(exePath string) (model.ClientCapability, bool)
-	detectOS   func(exePath string) (string, string, bool)
-	detectSSH  func(ctx context.Context, exePath string) (string, bool)
-	statMtime  func(exePath string) int64
+	kb             *KnowledgeBase
+	goos           string
+	detectGo       func(exePath string) (model.ClientCapability, bool)
+	detectOS       func(exePath string) (string, string, bool)
+	detectSSH      func(ctx context.Context, exePath string) (string, bool)
+	detectElectron func(exePath string) (string, bool)
+	statMtime      func(exePath string) int64
 
 	mu    sync.RWMutex
 	cache map[cacheKey]model.ClientCapability
@@ -79,6 +80,15 @@ func WithOpenSSHDetector(fn func(context.Context, string) (string, bool)) Detect
 	}
 }
 
+// WithElectronDetector overrides Electron version detection (for tests).
+func WithElectronDetector(fn func(string) (string, bool)) DetectorOption {
+	return func(d *Detector) {
+		if fn != nil {
+			d.detectElectron = fn
+		}
+	}
+}
+
 // NewDetector creates a Detector initialized with the embedded knowledge base (unless overridden).
 func NewDetector(opts ...DetectorOption) *Detector {
 	kb, _ := LoadEmbeddedKB()
@@ -93,6 +103,14 @@ func NewDetector(opts ...DetectorOption) *Detector {
 	}
 	for _, opt := range opts {
 		opt(d)
+	}
+	if d.detectElectron == nil {
+		d.detectElectron = func(exePath string) (string, bool) {
+			if d.goos == "darwin" {
+				return detectElectronDarwin(exePath)
+			}
+			return detectElectronSidecar(exePath)
+		}
 	}
 	return d
 }
@@ -172,33 +190,72 @@ func (d *Detector) detectUncached(ctx context.Context, proto, appName, exePath s
 		osVer, bundleName, hasOSVer = d.detectOS(exePath)
 	}
 
-	if entry, matched := d.kb.Match(d.goos, proto, exePath, appName, bundleName); matched {
-		if hasOSVer {
-			if cmp, err := CompareVersions(osVer, entry.MinVersion); err == nil {
-				cap := model.ClientCapability{
-					Protocol:   proto,
-					Confidence: model.ClientConfidenceAlta,
-					Source:     entry.Source,
-					SourceURL:  entry.Source,
-					AppName:    entry.Name,
-					Version:    osVer,
-					MinVersion: entry.MinVersion,
-					Algorithm:  entry.Algorithm,
-				}
-				if cmp >= 0 {
-					cap.Support = model.ClientSoporta
-				} else {
-					cap.Support = model.ClientNoSoporta
-				}
-				return cap
+	kbEntry, kbMatched := d.kb.Match(d.goos, proto, exePath, appName, bundleName)
+	if kbMatched && hasOSVer {
+		if cmp, err := CompareVersions(osVer, kbEntry.MinVersion); err == nil {
+			cap := model.ClientCapability{
+				Protocol:   proto,
+				Confidence: model.ClientConfidenceAlta,
+				Source:     kbEntry.Source,
+				SourceURL:  kbEntry.Source,
+				AppName:    kbEntry.Name,
+				Version:    osVer,
+				MinVersion: kbEntry.MinVersion,
+				Algorithm:  kbEntry.Algorithm,
 			}
+			if cmp >= 0 {
+				cap.Support = model.ClientSoporta
+			} else {
+				cap.Support = model.ClientNoSoporta
+			}
+			return cap
 		}
 	}
 
 	// 3. Go binary detection via debug/buildinfo (TLS only, confidence media).
 	if proto == "tls" && strings.TrimSpace(exePath) != "" {
 		if goCap, ok := d.detectGo(exePath); ok {
+			if hasOSVer {
+				goCap.Version = osVer
+			}
 			return goCap
+		}
+	}
+
+	// 4. Electron bundle / packaged app detection (TLS only, confidence media).
+	if proto == "tls" && strings.TrimSpace(exePath) != "" && d.detectElectron != nil {
+		if eVer, ok := d.detectElectron(exePath); ok {
+			appVer := ""
+			if hasOSVer {
+				appVer = osVer
+			}
+			if cap, ok := electronCapability(eVer, appVer); ok {
+				return cap
+			}
+		}
+	}
+
+	// 5. Knowledge base match without a readable version: unknown with KB metadata.
+	if kbMatched {
+		return model.ClientCapability{
+			Protocol:   proto,
+			Support:    model.ClientDesconocido,
+			Source:     "sin datos",
+			SourceURL:  kbEntry.Source,
+			AppName:    kbEntry.Name,
+			MinVersion: kbEntry.MinVersion,
+			Algorithm:  kbEntry.Algorithm,
+		}
+	}
+
+	// 6. Readable app version without PQC information: unknown with version and source "sin datos".
+	if hasOSVer {
+		return model.ClientCapability{
+			Protocol: proto,
+			Support:  model.ClientDesconocido,
+			Source:   "sin datos",
+			AppName:  bundleName,
+			Version:  osVer,
 		}
 	}
 

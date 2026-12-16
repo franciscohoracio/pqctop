@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 type Config struct {
 	Store                 *store.Store
 	Scheduler             *probe.Scheduler
+	ProbeDestination      func(ctx context.Context, ip string, port uint16, transport, hostname string) (model.ProbeResult, bool, string, error)
 	SetCapture            func(enabled bool) model.CaptureStatus
 	CheckCaptureReadiness func() model.CapturePreflight
 	ToolVersion           string
@@ -25,12 +27,25 @@ type Config struct {
 	StaticFS              fs.FS
 }
 
-type probeRequest struct {
-	Target    string `json:"target"`
-	Host      string `json:"host"`
+type probeApplyTarget struct {
+	IP        string `json:"ip"`
 	Port      uint16 `json:"port"`
 	Transport string `json:"transport"`
-	QUIC      bool   `json:"quic"`
+}
+
+type probeRequest struct {
+	Target    string            `json:"target"`
+	Host      string            `json:"host"`
+	Port      uint16            `json:"port"`
+	Transport string            `json:"transport"`
+	QUIC      bool              `json:"quic"`
+	ApplyTo   *probeApplyTarget `json:"apply_to,omitempty"`
+}
+
+type probeResponse struct {
+	model.ProbeResult
+	Applied     *bool   `json:"applied,omitempty"`
+	ApplyReason *string `json:"apply_reason,omitempty"`
 }
 
 type captureRequest struct {
@@ -116,6 +131,28 @@ func NewHandler(cfg Config) http.Handler {
 		transport := model.TransportTCP
 		if req.QUIC || strings.EqualFold(strings.TrimSpace(req.Transport), model.TransportQUIC) {
 			transport = model.TransportQUIC
+		}
+
+		if req.ApplyTo != nil {
+			if cfg.ProbeDestination == nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "prueba aplicada no configurada"})
+				return
+			}
+			applyTransport := strings.TrimSpace(req.ApplyTo.Transport)
+			if applyTransport == "" {
+				applyTransport = transport
+			}
+			res, applied, reason, err := cfg.ProbeDestination(r.Context(), req.ApplyTo.IP, req.ApplyTo.Port, applyTransport, host)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, probeResponse{
+				ProbeResult: res,
+				Applied:     &applied,
+				ApplyReason: &reason,
+			})
+			return
 		}
 
 		res := cfg.Scheduler.ProbeManualWithTransport(r.Context(), host, port, transport)

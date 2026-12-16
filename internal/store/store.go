@@ -461,6 +461,83 @@ func (s *Store) SetHostname(ip string, resolved names.ResolvedName) {
 	}
 }
 
+// SetDestinationHostname assigns hostname to the connections of one destination
+// (IP, port, transport) only where the given source wins by precedence. It is used to
+// propagate a user-provided name to new connections to the same destination.
+func (s *Store) SetDestinationHostname(ip string, port uint16, transport, hostname string, source model.NameSource, confidence model.NameConfidence) {
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostname), "."))
+	if name == "" {
+		return
+	}
+	targetTransport := normalizeTransport(transport)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	changed := false
+	for _, c := range s.conns {
+		if c.RemoteIP != ip || c.RemotePort != port || normalizeTransport(c.Transport) != targetTransport {
+			continue
+		}
+		if c.Hostname != "" && !shouldReplaceName(c.NameSource, source) {
+			continue
+		}
+		if c.Hostname != name || c.NameSource != source || c.NameConfidence != confidence {
+			c.Hostname = name
+			c.NameSource = source
+			c.NameConfidence = confidence
+			changed = true
+		}
+	}
+	if changed {
+		s.scheduleNotifyLocked()
+	}
+}
+
+// ApplyProbeToDestination atomically applies hostname and a successful probe result to the
+// connections of one destination (IP, port, transport), only where the user source wins by
+// precedence. Connections with a better name (observed SNI or DNS) keep their name and probe.
+// It returns whether any connection was updated.
+func (s *Store) ApplyProbeToDestination(ip string, port uint16, transport, hostname string, res model.ProbeResult) bool {
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostname), "."))
+	if name == "" {
+		return false
+	}
+	state, _ := model.ClassifyServer(res)
+	if state != model.ServerStatePQC && state != model.ServerStateClasico && state != model.ServerStateLegacy {
+		return false
+	}
+	targetTransport := normalizeTransport(transport)
+	if res.Transport == "" {
+		res.Transport = targetTransport
+	}
+	confidence := model.NameConfidenceAproximada
+	if res.Certificate != nil && res.Certificate.Valid {
+		confidence = model.NameConfidenceAlta
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	changed := false
+	for _, c := range s.conns {
+		if c.RemoteIP != ip || c.RemotePort != port || normalizeTransport(c.Transport) != targetTransport {
+			continue
+		}
+		if c.Hostname != "" && !shouldReplaceName(c.NameSource, model.NameSourceUsuario) {
+			continue
+		}
+		c.Hostname = name
+		c.NameSource = model.NameSourceUsuario
+		c.NameConfidence = confidence
+		applyProbeLocked(c, res)
+		changed = true
+	}
+	if changed {
+		s.scheduleNotifyLocked()
+	}
+	return changed
+}
+
 // SetProbeResult records a probe result for all connections to (ip, port) matching res.Transport
 // (defaulting to tcp when empty), applying certificate hostname fallback when no hostname exists,
 // and recalculates verdicts.
@@ -553,6 +630,15 @@ func (s *Store) SetClientCapability(exePath, appName, protocol string, cap model
 			if merged.SourceURL == "" && cap.SourceURL != "" {
 				merged.SourceURL = cap.SourceURL
 			}
+			if merged.Runtime == "" && cap.Runtime != "" {
+				merged.Runtime = cap.Runtime
+			}
+			if merged.RuntimeVersion == "" && cap.RuntimeVersion != "" {
+				merged.RuntimeVersion = cap.RuntimeVersion
+			}
+			if merged.RuntimeMinVersion == "" && cap.RuntimeMinVersion != "" {
+				merged.RuntimeMinVersion = cap.RuntimeMinVersion
+			}
 			c.Client = merged
 		} else {
 			c.Client = cap
@@ -585,15 +671,18 @@ func (s *Store) applyObservedClientLocked(c *model.Connection, proto string) {
 	}
 	prev := c.Client
 	c.Client = model.ClientCapability{
-		Protocol:   proto,
-		Support:    support,
-		Confidence: model.ClientConfidenceObservada,
-		Source:     label,
-		SourceURL:  prev.SourceURL,
-		AppName:    prev.AppName,
-		Version:    prev.Version,
-		MinVersion: prev.MinVersion,
-		Algorithm:  prev.Algorithm,
+		Protocol:          proto,
+		Support:           support,
+		Confidence:        model.ClientConfidenceObservada,
+		Source:            label,
+		SourceURL:         prev.SourceURL,
+		AppName:           prev.AppName,
+		Version:           prev.Version,
+		MinVersion:        prev.MinVersion,
+		Runtime:           prev.Runtime,
+		RuntimeVersion:    prev.RuntimeVersion,
+		RuntimeMinVersion: prev.RuntimeMinVersion,
+		Algorithm:         prev.Algorithm,
 	}
 }
 
@@ -802,12 +891,17 @@ func recalculateLocked(c *model.Connection) {
 
 	c.Verdict, c.Evidence, c.VerdictReason = model.Decide(serverState, c.Client, c.Observation, probeForDecision)
 	c.VerdictLabel = c.Verdict.LabelWithEvidence(c.Evidence)
+	if c.Verdict == model.VerdictIndeterminado {
+		c.IndeterminateCause = model.IndeterminateCauseOf(c.Probe)
+	} else {
+		c.IndeterminateCause = ""
+	}
 
 	displayApp := c.AppName
 	if c.Client.AppName != "" {
 		displayApp = c.Client.AppName
 	}
-	c.Action = model.RecommendedActionWithEvidence(c.Verdict, c.Evidence, displayApp, c.Client.MinVersion, c.VerdictReason)
+	c.Action = model.RecommendedActionForClient(c.Verdict, c.Evidence, displayApp, c.Client, c.IndeterminateCause, c.VerdictReason)
 }
 
 func inferConnProtocol(c *model.Connection) string {
@@ -841,8 +935,10 @@ func normalizeClientProto(proto string) string {
 func nameSourceRank(src model.NameSource) int {
 	switch src {
 	case model.NameSourceSNIObservado:
-		return 5
+		return 6
 	case model.NameSourceDNSObservado:
+		return 5
+	case model.NameSourceUsuario:
 		return 4
 	case model.NameSourceDNSCache:
 		return 3

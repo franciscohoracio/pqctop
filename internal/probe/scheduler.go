@@ -260,16 +260,24 @@ func (s *Scheduler) Probe(ctx context.Context, ip string, port uint16, hostname 
 // ProbeWithTransport evaluates a discovered destination for the given transport ("tcp" or "quic"),
 // respecting exclusions, plaintext/unlisted ports, cache TTL, concurrency limit, and timeout.
 func (s *Scheduler) ProbeWithTransport(ctx context.Context, ip string, port uint16, hostname, transport string) model.ProbeResult {
-	return s.probeInternal(ctx, ip, port, hostname, transport, false)
+	return s.probeInternal(ctx, ip, port, hostname, transport, false, false)
+}
+
+// ProbeDestination probes a destination with an explicit name (SNI), connecting to ip:port,
+// ignoring a cached result while still storing the new one. It respects exclusions,
+// concurrency limits and timeout, and is used when the user applies a manual probe to a
+// session destination.
+func (s *Scheduler) ProbeDestination(ctx context.Context, ip string, port uint16, sni, transport string) model.ProbeResult {
+	return s.probeInternal(ctx, ip, port, sni, transport, false, true)
 }
 
 // ProbeFresh probes the exact IP with the observed SNI and transport, bypassing the cache
 // if the cached entry used a different SNI (used for downgrade confirmation per design D7).
 func (s *Scheduler) ProbeFresh(ctx context.Context, ip string, port uint16, sni, transport string) model.ProbeResult {
-	return s.probeInternal(ctx, ip, port, sni, transport, true)
+	return s.probeInternal(ctx, ip, port, sni, transport, true, false)
 }
 
-func (s *Scheduler) probeInternal(ctx context.Context, ip string, port uint16, hostname, transport string, requireMatchingSNI bool) model.ProbeResult {
+func (s *Scheduler) probeInternal(ctx context.Context, ip string, port uint16, hostname, transport string, requireMatchingSNI, skipCacheRead bool) model.ProbeResult {
 	tr := normalizeProbeTransport(transport)
 	displayHost := ip
 	if hostname != "" {
@@ -351,9 +359,11 @@ func (s *Scheduler) probeInternal(ctx context.Context, ip string, port uint16, h
 
 	key := cacheKey(displayHost, port, tr)
 	wantSNI := sanitizeSNI(hostname)
-	if cached, ok := s.getCached(key); ok {
-		if !requireMatchingSNI || isSSH || strings.EqualFold(cached.SNI, wantSNI) {
-			return cached
+	if !skipCacheRead {
+		if cached, ok := s.getCached(key); ok {
+			if !requireMatchingSNI || isSSH || strings.EqualFold(cached.SNI, wantSNI) {
+				return cached
+			}
 		}
 	}
 
@@ -374,9 +384,11 @@ func (s *Scheduler) probeInternal(ctx context.Context, ip string, port uint16, h
 	}
 
 	// Re-check cache after waiting on semaphore.
-	if cached, ok := s.getCached(key); ok {
-		if !requireMatchingSNI || isSSH || strings.EqualFold(cached.SNI, wantSNI) {
-			return cached
+	if !skipCacheRead {
+		if cached, ok := s.getCached(key); ok {
+			if !requireMatchingSNI || isSSH || strings.EqualFold(cached.SNI, wantSNI) {
+				return cached
+			}
 		}
 	}
 

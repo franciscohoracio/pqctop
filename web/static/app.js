@@ -25,6 +25,27 @@
 
   const NO_PQC_VERDICTS = new Set(["sin-pqc-proveedor", "legacy", "sin-cifrar"]);
 
+  const CAUSE_ORDER = ["pendiente", "excluido", "no-auditado", "falta-nombre", "error"];
+  const CAUSE_LABELS = {
+    "pendiente": "sondeo pendiente",
+    "excluido": "excluido por configuración",
+    "no-auditado": "puerto no auditado",
+    "falta-nombre": "falta de nombre",
+    "error": "error de sondeo",
+  };
+  const CAUSE_NEXT_STEPS = {
+    "pendiente": "Espera a que termine el sondeo.",
+    "excluido": "La exclusión la puso la configuración; no se propone sondearlo.",
+    "no-auditado": "El puerto no se audita; puedes comprobarlo con la prueba manual.",
+    "falta-nombre": "Indica el nombre del servicio para poder sondearlo.",
+    "error": "Espera al reintento automático o prueba con un nombre.",
+  };
+  const OWNER_GROUPS = [
+    ["usuario", "Puedes arreglarlo tú"],
+    ["proveedor", "Depende del proveedor"],
+    ["verificar", "Por verificar"],
+  ];
+
   const state = {
     snapshot: { capture: { state: "desactivada" }, summary: {}, apps: [], connections: [] },
     captureStatus: { state: "desactivada" },
@@ -34,8 +55,15 @@
     activeTab: "apps",
     selectedAppKey: null,
     systemAppsCollapsed: false,
+    appSearch: "",
+    appFilter: "all",
+    appSort: { key: "risk", dir: "asc" },
+    expandedDestGroups: new Set(),
     connSearch: "",
     connFilter: "all",
+    exportMenuOpen: false,
+    probeTarget: null,
+    probeTargetOutcome: null,
     probeHistory: [],
     sseConnectedOnce: false,
     sseDisconnected: false,
@@ -257,6 +285,196 @@
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
+  function formatDuration(secs) {
+    const s = Math.max(0, Math.floor(Number(secs || 0)));
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.floor(s / 60)} min`;
+    return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  }
+
+  function formatDate(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toISOString().slice(0, 10);
+  }
+
+  function causeLabel(cause) {
+    return CAUSE_LABELS[cause] || cause || "sin causa";
+  }
+
+  function causeNextStep(cause) {
+    return CAUSE_NEXT_STEPS[cause] || "";
+  }
+
+  function verdictSeverityIndex(v) {
+    const idx = VERDICT_ORDER.indexOf(v);
+    return idx < 0 ? VERDICT_ORDER.length : idx;
+  }
+
+  function worstVerdictOf(conns) {
+    let worst = null;
+    let worstIdx = Infinity;
+    for (const c of conns) {
+      const idx = verdictSeverityIndex(c.verdict);
+      if (idx < worstIdx) {
+        worst = c.verdict;
+        worstIdx = idx;
+      }
+    }
+    return worst || "indeterminado";
+  }
+
+  function compareVersionsJS(a, b) {
+    const parse = (raw) => String(raw || "")
+      .replace(/^[vV]/, "")
+      .split(".")
+      .map((part) => {
+        const m = String(part).match(/^\d+/);
+        return m ? Number(m[0]) : null;
+      });
+    const sa = parse(a);
+    const sb = parse(b);
+    const aEmpty = sa.length === 0 || sa[0] === null;
+    const bEmpty = sb.length === 0 || sb[0] === null;
+    if (aEmpty && bEmpty) return 0;
+    if (aEmpty) return 1;
+    if (bEmpty) return -1;
+    const len = Math.max(sa.length, sb.length);
+    for (let i = 0; i < len; i++) {
+      const va = sa[i] === null || sa[i] === undefined ? 0 : sa[i];
+      const vb = sb[i] === null || sb[i] === undefined ? 0 : sb[i];
+      if (va !== vb) return va - vb;
+    }
+    return 0;
+  }
+
+  function captureFocusScroll() {
+    let focusKey = null;
+    const active = document.activeElement;
+    if (active && active.getAttribute) {
+      const keyed = active.closest ? active.closest("[data-key]") : null;
+      if (keyed) focusKey = keyed.getAttribute("data-key");
+    }
+    const tableWrap = document.querySelector(".apps-table") && document.querySelector(".apps-table").closest(".table-wrap");
+    return {
+      focusKey,
+      scrollX: window.scrollX || 0,
+      scrollY: window.scrollY || 0,
+      tableScrollLeft: tableWrap ? tableWrap.scrollLeft : 0,
+    };
+  }
+
+  function restoreFocusScroll(saved) {
+    if (!saved) return;
+    window.scrollTo(saved.scrollX || 0, saved.scrollY || 0);
+    const tableWrap = document.querySelector(".apps-table") && document.querySelector(".apps-table").closest(".table-wrap");
+    if (tableWrap && saved.tableScrollLeft) tableWrap.scrollLeft = saved.tableScrollLeft;
+    if (saved.focusKey) {
+      const escaped = String(saved.focusKey).replace(/["\\]/g, "\\$&");
+      const target = document.querySelector(`[data-key="${escaped}"]`);
+      if (target && typeof target.focus === "function") {
+        target.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function appConnections(app) {
+    return (state.snapshot.connections || []).filter((c) => {
+      if (app.executable && c.executable) return c.executable === app.executable;
+      const key = appKeyOf(app);
+      return connAppKeyOf(c) === key || c.app_name === app.app_name;
+    });
+  }
+
+  function appHasUpdate(app) {
+    if (app.verdict_counts && (app.verdict_counts["actualiza-app"] || 0) > 0) return true;
+    if (Array.isArray(app.findings) && app.findings.some((f) => f.verdict === "actualiza-app")) return true;
+    return app.worst_verdict === "actualiza-app";
+  }
+
+  function appHasUserFinding(app) {
+    if (Array.isArray(app.findings) && app.findings.length > 0) {
+      return app.findings.some((f) => f.owner === "usuario");
+    }
+    const c = app.verdict_counts || {};
+    return Boolean((c["actualiza-app"] || 0) > 0 || (c["posible-downgrade"] || 0) > 0 || (c["sin-cifrar"] || 0) > 0);
+  }
+
+  function appMatchesSearch(app, query) {
+    if (!query) return true;
+    const haystack = [app.app_name, app.executable]
+      .concat(appConnections(app).flatMap((c) => [c.hostname, c.remote_ip, String(c.remote_port || "")]))
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(query);
+  }
+
+  function appMatchesFilter(app) {
+    if (state.appFilter === "update") return appHasUpdate(app);
+    if (state.appFilter === "user") return appHasUserFinding(app);
+    return true;
+  }
+
+  function compareApps(a, b, sort) {
+    const byName = () => {
+      const cmp = String(a.app_name || "").localeCompare(String(b.app_name || ""), "es", { sensitivity: "base" });
+      if (cmp !== 0) return cmp;
+      return String(a.executable || "").localeCompare(String(b.executable || ""));
+    };
+    const key = sort.key;
+    let cmp = 0;
+    if (key === "name") {
+      cmp = byName();
+    } else if (key === "version") {
+      cmp = compareVersionsJS(a.client && a.client.version, b.client && b.client.version);
+      if (cmp === 0) cmp = byName();
+    } else if (key === "dests") {
+      cmp = (a.destination_count || 0) - (b.destination_count || 0);
+      if (cmp === 0) cmp = byName();
+    } else if (key === "verdict") {
+      cmp = verdictSeverityIndex(a.worst_verdict) - verdictSeverityIndex(b.worst_verdict);
+      if (cmp === 0) cmp = byName();
+    } else {
+      cmp = verdictSeverityIndex(a.worst_verdict) - verdictSeverityIndex(b.worst_verdict);
+      if (cmp === 0) cmp = byName();
+      return cmp;
+    }
+    return sort.dir === "desc" ? -cmp : cmp;
+  }
+
+  function parseProbeTarget(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return { host: "", port: 443 };
+    if (s.startsWith("[")) {
+      const end = s.indexOf("]");
+      if (end > 0) {
+        const host = s.slice(1, end);
+        const rest = s.slice(end + 1);
+        if (rest.startsWith(":")) {
+          const p = Number(rest.slice(1));
+          if (Number.isInteger(p) && p > 0 && p <= 65535) return { host, port: p };
+        }
+        return { host, port: 443 };
+      }
+    }
+    const first = s.indexOf(":");
+    const last = s.lastIndexOf(":");
+    if (first > 0 && first === last) {
+      const maybePort = s.slice(last + 1);
+      if (/^\d+$/.test(maybePort)) {
+        const p = Number(maybePort);
+        if (Number.isInteger(p) && p > 0 && p <= 65535) return { host: s.slice(0, last), port: p };
+      }
+    }
+    return { host: s, port: 443 };
+  }
+
+  function normalizeTransport(t) {
+    return String(t || "tcp").toLowerCase() === "quic" ? "quic" : "tcp";
+  }
+
   function appKeyOf(app) {
     return app.executable || app.app_name || "";
   }
@@ -278,9 +496,13 @@
   }
 
   function needsManualHostname(conn) {
-    if (!conn.probe || conn.probe.pending) return false;
-    if (conn.probe.sni_required) return true;
-    return conn.probe.server_state === "desconocido" && !conn.hostname;
+    if (conn.verdict !== "indeterminado") return false;
+    const cause = conn.indeterminate_cause;
+    if (cause === "falta-nombre") return true;
+    if (cause === "error") {
+      return !(conn.hostname && conn.name_confidence === "alta");
+    }
+    return false;
   }
 
   function makeVerdictBadge(connOrVerdict, pending) {
@@ -312,6 +534,8 @@
     if (c.confidence) tooltipParts.push(`Confianza: ${c.confidence}`);
     if (c.algorithm) tooltipParts.push(`Algoritmo: ${c.algorithm}`);
     if (c.min_version) tooltipParts.push(`Versión mínima PQC: ${c.min_version}`);
+    if (c.runtime) tooltipParts.push(`Runtime: ${c.runtime} ${c.runtime_version || ""}`.trim());
+    if (c.runtime_min_version) tooltipParts.push(`Versión mínima del runtime: ${c.runtime_min_version}`);
     if (tooltipParts.length > 0) {
       chip.title = tooltipParts.join(" · ");
     }
@@ -339,9 +563,17 @@
         const ech = el("span", "ech-tag", "ECH");
         ech.title = "Encrypted Client Hello: nombre del frontal ECH externo, no el nombre interno del servicio";
         hostLine.appendChild(ech);
-      } else if (conn.name_confidence === "aproximada") {
+      }
+      if (conn.name_source === "usuario") {
+        const userTag = el("span", "name-source-tag", "usuario");
+        userTag.title = "Nombre introducido por el usuario en una prueba manual";
+        hostLine.appendChild(userTag);
+      }
+      if (conn.name_confidence === "aproximada") {
         const mark = el("span", "approx-mark", " ≈");
-        mark.title = `Nombre aproximado (fuente: ${conn.name_source || "desconocida"})`;
+        mark.title = conn.name_source === "usuario"
+          ? "Nombre aproximado (introducido por el usuario sin certificado válido)"
+          : `Nombre aproximado (fuente: ${conn.name_source || "desconocida"})`;
         hostLine.appendChild(mark);
       }
       wrap.appendChild(hostLine);
@@ -369,16 +601,52 @@
     return btn;
   }
 
+  function renderProbeApplyNotice() {
+    const box = document.getElementById("probe-apply-notice");
+    if (!box) return;
+    clear(box);
+    if (!state.probeTarget) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden", "applied", "not-applied");
+    if (state.probeTargetOutcome) {
+      box.classList.add(state.probeTargetOutcome.applied ? "applied" : "not-applied");
+    }
+    const text = state.probeTargetOutcome
+      ? state.probeTargetOutcome.text
+      : `El resultado se aplicará al destino ${state.probeTarget.label} (${state.probeTarget.transport.toUpperCase()}). Si cambias el puerto o el transporte, la prueba se ejecutará como independiente.`;
+    box.appendChild(el("span", "probe-apply-text", text));
+    const cancel = el("button", "btn btn-secondary btn-small", "Cancelar asociación");
+    cancel.type = "button";
+    cancel.dataset.key = "probe-cancel-association";
+    cancel.addEventListener("click", () => {
+      state.probeTarget = null;
+      state.probeTargetOutcome = null;
+      renderProbeApplyNotice();
+    });
+    box.appendChild(cancel);
+  }
+
   function openManualProbePrefill(conn) {
+    const transport = normalizeTransport(conn.transport);
+    state.probeTarget = {
+      ip: conn.remote_ip,
+      port: conn.remote_port,
+      transport,
+      label: `${conn.remote_ip}:${conn.remote_port}`,
+    };
+    state.probeTargetOutcome = null;
     switchTab("probe");
     const input = document.getElementById("probe-input");
     const quicCb = document.getElementById("probe-quic");
     const hint = document.getElementById("probe-hint");
     const portSuffix = conn.remote_port && conn.remote_port !== 443 ? `:${conn.remote_port}` : "";
     input.value = conn.hostname ? `${conn.hostname}${portSuffix}` : `${conn.remote_ip}${portSuffix}`;
-    quicCb.checked = (conn.transport || "").toLowerCase() === "quic";
-    hint.textContent = `Destino ${conn.remote_ip}:${conn.remote_port} quedó desconocido sin SNI. Reemplaza la IP por el hostname del servicio y pulsa Probar.`;
+    quicCb.checked = transport === "quic";
+    hint.textContent = `Destino ${conn.remote_ip}:${conn.remote_port}: escribe el nombre del servicio (reemplaza la IP) y pulsa Probar. Se conectará a ${conn.remote_ip}:${conn.remote_port} con ese SNI y el resultado se aplicará al destino.`;
     hint.classList.remove("hidden");
+    renderProbeApplyNotice();
     input.focus();
     input.select();
   }
@@ -745,8 +1013,102 @@
     document.getElementById("metric-without-pqc").textContent = String(s.destinations_without_pqc || 0);
     document.getElementById("metric-downgrades").textContent = String(s.possible_downgrade_connections || 0);
     document.getElementById("metric-coverage-pct").textContent = formatPercent(s.coverage_percent);
-    document.getElementById("metric-indeterminate-count").textContent =
-      `${s.indeterminate_connections || 0} indeterminadas`;
+    const totalInd = s.indeterminate_connections || 0;
+    const byCause = s.indeterminate_by_cause || {};
+    const parts = [];
+    for (const cause of CAUSE_ORDER) {
+      const count = byCause[cause] || 0;
+      if (count > 0) parts.push(`${count} por ${causeLabel(cause)}`);
+    }
+    for (const cause of Object.keys(byCause)) {
+      if (!CAUSE_ORDER.includes(cause) && byCause[cause] > 0) {
+        parts.push(`${byCause[cause]} por ${causeLabel(cause)}`);
+      }
+    }
+    let indHint;
+    if (totalInd === 0) {
+      indHint = "No hay indeterminadas";
+    } else if (parts.length > 0) {
+      indHint = `${totalInd} indeterminadas: ${parts.join(" · ")}`;
+    } else {
+      indHint = `${totalInd} indeterminadas`;
+    }
+    document.getElementById("metric-indeterminate-count").textContent = indHint;
+  }
+
+  function provenanceCaptureInterfaces(cap) {
+    const set = new Set();
+    if (cap && Array.isArray(cap.periods)) {
+      for (const period of cap.periods) {
+        for (const iface of (period.interfaces || [])) set.add(iface);
+      }
+    }
+    return Array.from(set).sort();
+  }
+
+  function renderProvenance() {
+    const line = document.getElementById("provenance-line");
+    if (!line) return;
+    const prov = state.snapshot.provenance || {};
+    const evidence = prov.evidence || {};
+    const cap = prov.capture || {};
+    const probes = prov.probes || {};
+    const observed = evidence.observed || 0;
+    const estimated = evidence.estimated || 0;
+    const total = observed + estimated;
+    let text;
+    if (cap.ever_active) {
+      text = `Procedencia: captura pasiva activa durante ${formatDuration(cap.active_seconds || 0)}`;
+      const ifaces = provenanceCaptureInterfaces(cap);
+      if (ifaces.length > 0) text += ` en ${ifaces.join(", ")}`;
+      text += `: ${observed} de ${total} conexiones observadas y ${estimated} estimadas por sondeo del servidor y estimación del cliente.`;
+    } else {
+      text = `Procedencia: la captura pasiva no se activó en esta sesión; los veredictos de las ${total} conexiones son estimados por sondeo del servidor y estimación del cliente.`;
+      if (cap.last_unavailable_reason) {
+        text += ` Último intento de captura: ${cap.last_unavailable_reason}.`;
+      }
+    }
+    text += ` Destinos: ${probes.probed || 0} sondeados, ${probes.error || 0} con error, ${probes.not_audited || 0} no auditados, ${probes.by_port || 0} clasificados por puerto y ${probes.pending || 0} pendientes.`;
+    if (probes.oldest_probe_at) {
+      text += ` Sondeo más antiguo: ${probes.oldest_probe_at}.`;
+    }
+    line.textContent = text;
+  }
+
+  function syncAppControls() {
+    const search = document.getElementById("apps-search");
+    if (search && search.value !== state.appSearch) search.value = state.appSearch;
+    document.querySelectorAll("[data-app-filter]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.appFilter === state.appFilter);
+      btn.setAttribute("aria-pressed", btn.dataset.appFilter === state.appFilter ? "true" : "false");
+    });
+    const clearBtn = document.getElementById("apps-clear-filters");
+    if (clearBtn) {
+      const active = Boolean(state.appSearch.trim()) || state.appFilter !== "all";
+      clearBtn.classList.toggle("hidden", !active);
+    }
+    const riskBtn = document.getElementById("apps-sort-risk");
+    if (riskBtn) {
+      riskBtn.classList.toggle("hidden", state.appSort.key === "risk");
+    }
+    document.querySelectorAll(".apps-table th[data-sort-col]").forEach((th) => {
+      const col = th.dataset.sortCol;
+      let ariaSort = "none";
+      if (state.appSort.key === col) {
+        ariaSort = state.appSort.dir === "asc" ? "ascending" : "descending";
+      }
+      th.setAttribute("aria-sort", ariaSort);
+    });
+  }
+
+  function syncConnectionControls() {
+    const search = document.getElementById("conn-search");
+    if (search && search.value !== state.connSearch) search.value = state.connSearch;
+    document.querySelectorAll(".filter-pill[data-filter]").forEach((btn) => {
+      const active = btn.dataset.filter === state.connFilter;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
   }
 
   // Rendering: Apps tab
@@ -767,14 +1129,20 @@
     return bar;
   }
 
+  function toggleAppDetail(key) {
+    state.selectedAppKey = state.selectedAppKey === key ? null : key;
+    renderApps();
+  }
+
   function buildAppRow(app) {
     const key = appKeyOf(app);
+    const selected = state.selectedAppKey === key;
     const tr = el("tr", app.is_system ? "clickable system-app-row" : "clickable");
-    if (state.selectedAppKey === key) tr.classList.add("selected");
+    if (selected) tr.classList.add("selected");
 
-    tr.addEventListener("click", () => {
-      state.selectedAppKey = state.selectedAppKey === key ? null : key;
-      renderApps();
+    tr.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest("button")) return;
+      toggleAppDetail(key);
     });
 
     const tdApp = el("td", "app-cell");
@@ -782,8 +1150,16 @@
     identity.appendChild(makeAppIcon(app));
 
     const nameText = app.app_name || "sin acceso";
-    const nameEl = el("span", "app-name", nameText);
-    identity.appendChild(nameEl);
+    const nameBtn = el("button", "app-name app-name-btn", nameText);
+    nameBtn.type = "button";
+    nameBtn.dataset.key = `app:${key}`;
+    nameBtn.setAttribute("aria-expanded", selected ? "true" : "false");
+    nameBtn.setAttribute("aria-controls", "app-detail");
+    nameBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleAppDetail(key);
+    });
+    identity.appendChild(nameBtn);
 
     if (app.is_system) {
       identity.appendChild(el("span", "sys-tag", "Sistema"));
@@ -822,6 +1198,7 @@
     const expanded = !state.systemAppsCollapsed;
     const btn = el("button", "group-toggle");
     btn.type = "button";
+    btn.dataset.key = "system-apps-toggle";
     btn.setAttribute("aria-expanded", expanded ? "true" : "false");
 
     const chevron = svgEl("svg", {
@@ -852,7 +1229,16 @@
     return tr;
   }
 
+  function resetAppFilters() {
+    state.appSearch = "";
+    state.appFilter = "all";
+    syncAppControls();
+    renderApps();
+  }
+
   function renderApps() {
+    const saved = captureFocusScroll();
+    syncAppControls();
     const tbody = document.getElementById("apps-tbody");
     clear(tbody);
 
@@ -864,18 +1250,30 @@
       tr.appendChild(td);
       tbody.appendChild(tr);
       renderAppDetail();
+      restoreFocusScroll(saved);
       return;
     }
 
-    const userApps = [];
-    const systemApps = [];
-    for (const app of apps) {
-      if (app.is_system) {
-        systemApps.push(app);
-      } else {
-        userApps.push(app);
-      }
+    const query = state.appSearch.trim().toLowerCase();
+    const filtered = apps.filter((app) => appMatchesFilter(app) && appMatchesSearch(app, query));
+    if (filtered.length === 0) {
+      const tr = el("tr");
+      const td = el("td", "empty-cell");
+      td.colSpan = 7;
+      td.appendChild(el("div", "", "Ninguna aplicación coincide con la búsqueda y el filtro."));
+      const clearInline = el("button", "btn btn-secondary btn-small", "Quitar búsqueda y filtro");
+      clearInline.type = "button";
+      clearInline.addEventListener("click", resetAppFilters);
+      td.appendChild(clearInline);
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      renderAppDetail();
+      restoreFocusScroll(saved);
+      return;
     }
+
+    const userApps = filtered.filter((app) => !app.is_system).sort((a, b) => compareApps(a, b, state.appSort));
+    const systemApps = filtered.filter((app) => app.is_system).sort((a, b) => compareApps(a, b, state.appSort));
 
     for (const app of userApps) {
       tbody.appendChild(buildAppRow(app));
@@ -891,13 +1289,181 @@
     }
 
     renderAppDetail();
+    restoreFocusScroll(saved);
+  }
+
+  function renderDetailMeta(app) {
+    const meta = document.getElementById("detail-meta");
+    if (!meta) return;
+    clear(meta);
+    const c = app.client || {};
+    let hasPart = false;
+    const addSep = () => {
+      if (hasPart) meta.appendChild(document.createTextNode(" · "));
+      hasPart = true;
+    };
+    const addText = (text) => {
+      if (!text) return;
+      addSep();
+      meta.appendChild(document.createTextNode(text));
+    };
+    if (c.version) addText(`Versión de la app: ${c.version}`);
+    if (c.min_version) addText(`Versión mínima PQC: ${c.min_version}`);
+    if (c.runtime) {
+      let rt = `Runtime: ${c.runtime}`;
+      if (c.runtime_version) rt += ` ${c.runtime_version}`;
+      if (c.runtime_min_version) rt += ` (mínimo ${c.runtime_min_version})`;
+      addText(rt);
+    }
+    if (c.support) {
+      addText(`Capacidad: ${c.support}${c.confidence ? ` (${c.confidence})` : ""}`);
+    }
+    if (isExternalURL(c.source_url)) {
+      const label = c.runtime ? "Ver fuente de la estimación" : "Ver fuente de la capacidad";
+      addSep();
+      const link = el("a", "detail-source-link", label);
+      link.href = c.source_url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      meta.appendChild(link);
+      if (c.source && c.source !== c.source_url && !isExternalURL(c.source)) {
+        meta.appendChild(document.createTextNode(` (${c.source})`));
+      }
+    } else if (c.source) {
+      if (c.runtime) {
+        addText(`Base de la estimación: ${c.source}`);
+      } else {
+        addText(`Fuente: ${c.source}`);
+      }
+    }
+    if (!hasPart) meta.textContent = "Sin metadatos adicionales";
+  }
+
+  function renderDetailFindings(app) {
+    const box = document.getElementById("detail-findings");
+    if (!box) return;
+    clear(box);
+    const findings = Array.isArray(app.findings) ? app.findings : [];
+    if (findings.length === 0) return;
+    for (const [owner, title] of OWNER_GROUPS) {
+      const items = findings.filter((f) => f.owner === owner);
+      if (items.length === 0) continue;
+      const group = el("div", "findings-group findings-" + owner);
+      group.appendChild(el("h4", "", title));
+      for (const f of items) {
+        const item = el("div", "finding-item");
+        const head = el("div", "finding-head");
+        head.appendChild(makeVerdictBadge(f.verdict, false));
+        head.appendChild(el("span", "muted", `${f.count} ${f.count === 1 ? "destino" : "destinos"}`));
+        item.appendChild(head);
+        const dests = Array.isArray(f.destinations) ? f.destinations.slice() : [];
+        const more = f.more_destinations || 0;
+        let destText = dests.join(", ");
+        if (more > 0) destText += destText ? ` y ${more} más` : `${more} más`;
+        if (destText) item.appendChild(el("div", "finding-dests", `Destinos: ${destText}`));
+        if (f.action) item.appendChild(el("div", "finding-action", f.action));
+        group.appendChild(item);
+      }
+      box.appendChild(group);
+    }
+  }
+
+  function buildDestCard(c) {
+    const card = el("div", "dest-card");
+    const top = el("div", "dest-card-top");
+    top.appendChild(makeDestinationNode(c));
+    const rightBadges = el("div");
+    rightBadges.appendChild(makeTransportBadge(c.transport));
+    rightBadges.appendChild(document.createTextNode(" "));
+    rightBadges.appendChild(makeVerdictBadge(c, isPendingConn(c)));
+    top.appendChild(rightBadges);
+    card.appendChild(top);
+
+    const proto = (c.probe && c.probe.protocol) || (c.observation && c.observation.protocol) || "—";
+    const tlsVer = (c.observation && c.observation.tls_version_name) || (c.probe && c.probe.tls_version_name) || "";
+    const verSuffix = tlsVer ? ` (${tlsVer})` : "";
+    card.appendChild(el("div", "dest-kv", `Protocolo: ${proto.toUpperCase()}${verSuffix} · KEX/Grupo: ${formatKEX(c.probe, c.observation)}`));
+
+    if (c.observation) {
+      const obs = c.observation;
+      if (Array.isArray(obs.offered_groups) && obs.offered_groups.length > 0) {
+        card.appendChild(el("div", "dest-kv mono", `Grupos ofrecidos: ${obs.offered_groups.join(", ")}`));
+      }
+      if (Array.isArray(obs.key_share_groups) && obs.key_share_groups.length > 0) {
+        card.appendChild(el("div", "dest-kv mono", `Key shares: ${obs.key_share_groups.join(", ")}`));
+      }
+      if (obs.selected_group) {
+        card.appendChild(el("div", "dest-kv mono", `Grupo elegido (observado): ${obs.selected_group}`));
+      }
+      if (Array.isArray(obs.ssh_client_kex) && obs.ssh_client_kex.length > 0) {
+        card.appendChild(el("div", "dest-kv mono", `KEX cliente SSH: ${obs.ssh_client_kex.slice(0, 4).join(", ")}`));
+      }
+      if (obs.selected_kex) {
+        card.appendChild(el("div", "dest-kv mono", `KEX elegido (observado): ${obs.selected_kex}`));
+      }
+    }
+
+    card.appendChild(el("div", "dest-kv", `Certificado/Banner: ${formatCertOrBanner(c.probe, c.observation)}`));
+    const cert = c.probe && c.probe.certificate;
+    if (cert && cert.not_after) {
+      const exp = new Date(cert.not_after);
+      if (!Number.isNaN(exp.getTime())) {
+        const days = Math.ceil((exp.getTime() - Date.now()) / 86400000);
+        let cls = "dest-kv cert-expiry";
+        let daysText;
+        if (days <= 0) {
+          cls += " cert-expiry-expired";
+          daysText = days === 0 ? "vence hoy" : `vencido hace ${Math.abs(days)} días`;
+        } else {
+          if (days <= 30) cls += " cert-expiry-warning";
+          daysText = `faltan ${days} ${days === 1 ? "día" : "días"}`;
+        }
+        card.appendChild(el("div", cls, `Vencimiento del certificado: ${formatDate(cert.not_after)} (${daysText})`));
+      }
+    }
+
+    let nameInfo;
+    if (c.hostname) {
+      const sourceLabel = c.name_source === "usuario"
+        ? "usuario, introducido por el usuario"
+        : (c.name_source || "dns");
+      nameInfo = `${c.hostname} (${sourceLabel}, ${c.name_confidence || "alta"}${c.ech_front ? ", frontal ECH" : ""})`;
+    } else {
+      nameInfo = "Solo IP";
+    }
+    card.appendChild(el("div", "dest-kv", `Nombre: ${nameInfo}`));
+    card.appendChild(
+      el(
+        "div",
+        "dest-kv",
+        `Evidencia: ${c.evidence || "estimada"} · Visto: ${formatTime(c.first_seen)} → ${formatTime(c.last_seen)} (${c.active ? "activa" : "inactiva"})`
+      )
+    );
+
+    if (c.verdict === "indeterminado") {
+      const reason = c.verdict_reason ? ` (${c.verdict_reason})` : "";
+      card.appendChild(el("div", "dest-kv", `Causa: ${causeLabel(c.indeterminate_cause)}${reason}`));
+      const step = causeNextStep(c.indeterminate_cause) || c.action || c.verdict_reason || "—";
+      card.appendChild(el("div", "dest-kv", `Siguiente paso: ${step}`));
+    } else if (c.action || c.verdict_reason) {
+      card.appendChild(el("div", "dest-kv", c.action || c.verdict_reason));
+    }
+
+    if (needsManualHostname(c)) {
+      const actions = el("div");
+      actions.appendChild(makeManualProbeButton(c));
+      card.appendChild(actions);
+    }
+    return card;
   }
 
   function renderAppDetail() {
     const layout = document.querySelector(".apps-layout");
     const drawer = document.getElementById("app-detail");
     const list = document.getElementById("detail-list");
+    const findingsBox = document.getElementById("detail-findings");
     clear(list);
+    if (findingsBox) clear(findingsBox);
 
     if (!state.selectedAppKey) {
       drawer.classList.add("hidden");
@@ -930,11 +1496,8 @@
       sysTag.classList.toggle("hidden", !app.is_system);
     }
 
-    const metaParts = [];
-    if (app.client && app.client.version) metaParts.push(`v${app.client.version}`);
-    if (app.client && app.client.source) metaParts.push(`Fuente cliente: ${app.client.source}`);
-    if (app.client && app.client.support) metaParts.push(`Capacidad: ${app.client.support}`);
-    document.getElementById("detail-meta").textContent = metaParts.join(" · ") || "Sin metadatos adicionales";
+    renderDetailMeta(app);
+    renderDetailFindings(app);
 
     const pathBox = document.getElementById("detail-path-box");
     const pathEl = document.getElementById("detail-path");
@@ -956,77 +1519,73 @@
       }
     }
 
-    const conns = (state.snapshot.connections || []).filter((c) => {
-      if (app.executable && c.executable) return c.executable === app.executable;
-      return connAppKeyOf(c) === state.selectedAppKey || c.app_name === app.app_name;
-    });
-
+    const conns = appConnections(app);
     if (conns.length === 0) {
       list.appendChild(el("p", "empty-cell", "Sin destinos registrados."));
       return;
     }
 
+    const groupsMap = new Map();
     for (const c of conns) {
-      const card = el("div", "dest-card");
-      const top = el("div", "dest-card-top");
-      top.appendChild(makeDestinationNode(c));
-      const rightBadges = el("div");
-      rightBadges.appendChild(makeTransportBadge(c.transport));
-      rightBadges.appendChild(document.createTextNode(" "));
-      rightBadges.appendChild(makeVerdictBadge(c, isPendingConn(c)));
-      top.appendChild(rightBadges);
-      card.appendChild(top);
-
-      const proto = (c.probe && c.probe.protocol) || (c.observation && c.observation.protocol) || "—";
-      const tlsVer = (c.observation && c.observation.tls_version_name) || (c.probe && c.probe.tls_version_name) || "";
-      const verSuffix = tlsVer ? ` (${tlsVer})` : "";
-      card.appendChild(el("div", "dest-kv", `Protocolo: ${proto.toUpperCase()}${verSuffix} · KEX/Grupo: ${formatKEX(c.probe, c.observation)}`));
-
-      // Show observed handshake details (offered groups + chosen group) when present.
-      if (c.observation) {
-        const obs = c.observation;
-        if (Array.isArray(obs.offered_groups) && obs.offered_groups.length > 0) {
-          card.appendChild(el("div", "dest-kv mono", `Grupos ofrecidos: ${obs.offered_groups.join(", ")}`));
-        }
-        if (Array.isArray(obs.key_share_groups) && obs.key_share_groups.length > 0) {
-          card.appendChild(el("div", "dest-kv mono", `Key shares: ${obs.key_share_groups.join(", ")}`));
-        }
-        if (obs.selected_group) {
-          card.appendChild(el("div", "dest-kv mono", `Grupo elegido (observado): ${obs.selected_group}`));
-        }
-        if (Array.isArray(obs.ssh_client_kex) && obs.ssh_client_kex.length > 0) {
-          card.appendChild(el("div", "dest-kv mono", `KEX cliente SSH: ${obs.ssh_client_kex.slice(0, 4).join(", ")}`));
-        }
-        if (obs.selected_kex) {
-          card.appendChild(el("div", "dest-kv mono", `KEX elegido (observado): ${obs.selected_kex}`));
-        }
-      }
-
-      card.appendChild(el("div", "dest-kv", `Certificado/Banner: ${formatCertOrBanner(c.probe, c.observation)}`));
-
-      const nameInfo = c.hostname
-        ? `${c.hostname} (${c.name_source || "dns"}, ${c.name_confidence || "alta"}${c.ech_front ? ", frontal ECH" : ""})`
-        : "Solo IP";
-      card.appendChild(el("div", "dest-kv", `Nombre: ${nameInfo}`));
-      card.appendChild(
-        el(
-          "div",
-          "dest-kv",
-          `Evidencia: ${c.evidence || "estimada"} · Visto: ${formatTime(c.first_seen)} → ${formatTime(c.last_seen)} (${c.active ? "activa" : "inactiva"})`
-        )
-      );
-      if (c.action || c.verdict_reason) {
-        card.appendChild(el("div", "dest-kv", c.action || c.verdict_reason));
-      }
-
-      if (needsManualHostname(c)) {
-        const actions = el("div");
-        actions.appendChild(makeManualProbeButton(c));
-        card.appendChild(actions);
-      }
-
-      list.appendChild(card);
+      const label = c.hostname || c.remote_ip || "sin nombre";
+      if (!groupsMap.has(label)) groupsMap.set(label, { label, conns: [] });
+      groupsMap.get(label).conns.push(c);
     }
+    const groups = Array.from(groupsMap.values()).map((g) => ({
+      label: g.label,
+      conns: g.conns,
+      worst: worstVerdictOf(g.conns),
+    }));
+    groups.sort((a, b) => {
+      const sev = verdictSeverityIndex(a.worst) - verdictSeverityIndex(b.worst);
+      if (sev !== 0) return sev;
+      return a.label.localeCompare(b.label);
+    });
+
+    const wrapper = el("div", "dest-groups");
+    for (const group of groups) {
+      const groupKey = `${state.selectedAppKey}::${group.label}`;
+      const single = groups.length === 1;
+      const expanded = single || state.expandedDestGroups.has(groupKey);
+      const groupEl = el("div", "dest-group");
+
+      const toggle = el("button", "dest-group-toggle");
+      toggle.type = "button";
+      toggle.dataset.key = `destgroup:${groupKey}`;
+      toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+      const nameSpan = el("span", "dest-group-name");
+      nameSpan.appendChild(el("span", "dest-group-arrow", expanded ? "▾" : "▸"));
+      nameSpan.appendChild(document.createTextNode(group.label));
+      toggle.appendChild(nameSpan);
+
+      const right = el("span", "dest-group-right");
+      const n = group.conns.length;
+      right.appendChild(el("span", "dest-group-count", `${n} ${n === 1 ? "conexión" : "conexiones"}`));
+      right.appendChild(makeVerdictBadge(group.worst, false));
+      toggle.appendChild(right);
+
+      toggle.addEventListener("click", () => {
+        if (single) return;
+        const saved = captureFocusScroll();
+        if (state.expandedDestGroups.has(groupKey)) {
+          state.expandedDestGroups.delete(groupKey);
+        } else {
+          state.expandedDestGroups.add(groupKey);
+        }
+        renderAppDetail();
+        if (!saved.focusKey) saved.focusKey = `destgroup:${groupKey}`;
+        restoreFocusScroll(saved);
+      });
+      groupEl.appendChild(toggle);
+
+      if (expanded) {
+        const body = el("div", "dest-group-body");
+        for (const c of group.conns) body.appendChild(buildDestCard(c));
+        groupEl.appendChild(body);
+      }
+      wrapper.appendChild(groupEl);
+    }
+    list.appendChild(wrapper);
   }
 
   // Rendering: Connections tab
@@ -1036,6 +1595,7 @@
     if (f === "protected" && conn.verdict !== "protegida") return false;
     if (f === "update" && conn.verdict !== "actualiza-app") return false;
     if (f === "downgrade" && conn.verdict !== "posible-downgrade") return false;
+    if (f === "indeterminate" && conn.verdict !== "indeterminado") return false;
 
     const q = state.connSearch.trim().toLowerCase();
     if (!q) return true;
@@ -1054,6 +1614,8 @@
   }
 
   function renderConnections() {
+    const saved = captureFocusScroll();
+    syncConnectionControls();
     const tbody = document.getElementById("connections-tbody");
     clear(tbody);
 
@@ -1070,6 +1632,7 @@
       td.colSpan = 10;
       tr.appendChild(td);
       tbody.appendChild(tr);
+      restoreFocusScroll(saved);
       return;
     }
 
@@ -1113,11 +1676,19 @@
 
       const tdVerdict = el("td");
       tdVerdict.appendChild(makeVerdictBadge(c, isPendingConn(c)));
+      if (c.verdict === "indeterminado") {
+        const detail = el("div", "indet-detail");
+        detail.appendChild(el("div", "indet-cause", `Causa: ${causeLabel(c.indeterminate_cause)}`));
+        const step = causeNextStep(c.indeterminate_cause) || c.action || c.verdict_reason || "—";
+        detail.appendChild(el("div", "indet-step", `Siguiente paso: ${step}`));
+        tdVerdict.appendChild(detail);
+      }
       tr.appendChild(tdVerdict);
 
       tr.appendChild(el("td", "muted", c.active ? "Activa" : "Inactiva"));
       tbody.appendChild(tr);
     }
+    restoreFocusScroll(saved);
   }
 
   // Rendering: Manual probe tab
@@ -1126,6 +1697,10 @@
     clear(box);
     box.classList.remove("hidden");
 
+    if (res._applyNotice) {
+      const applyBox = el("div", `probe-apply-notice result-apply-notice ${res._applyNotice.applied ? "applied" : "not-applied"}`, res._applyNotice.text);
+      box.appendChild(applyBox);
+    }
     const top = el("div", "dest-card-top");
     top.appendChild(el("strong", "mono", `${res.host}:${res.port}`));
     const right = el("div");
@@ -1231,8 +1806,10 @@
   function renderAll() {
     renderCaptureStatus();
     renderSummary();
+    renderProvenance();
     renderApps();
     renderConnections();
+    renderExportMenu();
   }
 
   // Tabs
@@ -1377,12 +1954,160 @@
 
   let copyPathResetTimer = null;
 
+  function renderExportMenu() {
+    const menu = document.getElementById("export-menu");
+    const toggle = document.getElementById("export-toggle");
+    if (!menu || !toggle) return;
+    menu.classList.toggle("hidden", !state.exportMenuOpen);
+    toggle.setAttribute("aria-expanded", state.exportMenuOpen ? "true" : "false");
+  }
+
+  function closeExportMenu(returnFocus) {
+    if (!state.exportMenuOpen) return;
+    state.exportMenuOpen = false;
+    renderExportMenu();
+    if (returnFocus) {
+      const toggle = document.getElementById("export-toggle");
+      if (toggle) toggle.focus();
+    }
+  }
+
+  function openExportMenu() {
+    state.exportMenuOpen = true;
+    renderExportMenu();
+    const first = document.querySelector("#export-menu .export-item");
+    if (first) first.focus();
+  }
+
+  function setConnectionView(filter, clearSearch) {
+    state.connFilter = filter;
+    if (clearSearch) state.connSearch = "";
+    syncConnectionControls();
+    renderConnections();
+  }
+
+  function setAppsView(filter, clearSearch) {
+    state.appFilter = filter;
+    if (clearSearch) state.appSearch = "";
+    syncAppControls();
+    renderApps();
+  }
+
   // Wire UI events
   function initEvents() {
     openExternalLinksInSystemBrowser();
 
     document.querySelectorAll(".tab").forEach((btn) => {
-      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+      btn.addEventListener("click", () => {
+        if (btn.dataset.tab === "probe") {
+          state.probeTarget = null;
+          state.probeTargetOutcome = null;
+          renderProbeApplyNotice();
+        }
+        switchTab(btn.dataset.tab);
+      });
+    });
+
+    document.querySelectorAll("[data-card-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const action = btn.dataset.cardAction;
+        if (action === "apps-all") {
+          state.systemAppsCollapsed = false;
+          switchTab("apps");
+          setAppsView("all", true);
+        } else if (action === "apps-update") {
+          state.systemAppsCollapsed = false;
+          switchTab("apps");
+          setAppsView("update", true);
+        } else if (action === "conn-protected") {
+          switchTab("connections");
+          setConnectionView("protected", true);
+        } else if (action === "conn-no-pqc") {
+          switchTab("connections");
+          setConnectionView("no-pqc", true);
+        } else if (action === "conn-downgrade") {
+          switchTab("connections");
+          setConnectionView("downgrade", true);
+        } else if (action === "conn-indeterminate") {
+          switchTab("connections");
+          setConnectionView("indeterminate", true);
+        }
+      });
+    });
+
+    const appsSearchInput = document.getElementById("apps-search");
+    if (appsSearchInput) {
+      appsSearchInput.addEventListener("input", (ev) => {
+        state.appSearch = ev.target.value;
+        renderApps();
+      });
+    }
+    document.querySelectorAll("[data-app-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.appFilter = btn.dataset.appFilter;
+        syncAppControls();
+        renderApps();
+      });
+    });
+    const appsClearBtn = document.getElementById("apps-clear-filters");
+    if (appsClearBtn) {
+      appsClearBtn.addEventListener("click", resetAppFilters);
+    }
+    const appsRiskBtn = document.getElementById("apps-sort-risk");
+    if (appsRiskBtn) {
+      appsRiskBtn.addEventListener("click", () => {
+        state.appSort = { key: "risk", dir: "asc" };
+        syncAppControls();
+        renderApps();
+      });
+    }
+    document.querySelectorAll(".sort-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.sort;
+        if (state.appSort.key === key) {
+          state.appSort = { key, dir: state.appSort.dir === "asc" ? "desc" : "asc" };
+        } else {
+          const dir = (key === "dests") ? "desc" : "asc";
+          state.appSort = { key, dir };
+        }
+        syncAppControls();
+        renderApps();
+      });
+    });
+
+    const exportToggle = document.getElementById("export-toggle");
+    if (exportToggle) {
+      exportToggle.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (state.exportMenuOpen) {
+          closeExportMenu(false);
+        } else {
+          openExportMenu();
+        }
+      });
+    }
+    document.addEventListener("click", (ev) => {
+      if (!state.exportMenuOpen) return;
+      if (ev.target && ev.target.closest && ev.target.closest(".export-menu-wrap")) return;
+      closeExportMenu(false);
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (!state.exportMenuOpen) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeExportMenu(true);
+        return;
+      }
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        const items = Array.from(document.querySelectorAll("#export-menu .export-item"));
+        if (items.length === 0) return;
+        const idx = items.indexOf(document.activeElement);
+        if (idx >= 0 || ev.key === "ArrowDown") {
+          ev.preventDefault();
+          const next = idx < 0 ? 0 : (idx + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+          items[next].focus();
+        }
+      }
     });
 
     document.getElementById("detail-close").addEventListener("click", () => {
@@ -1409,12 +2134,10 @@
       renderConnections();
     });
 
-    document.querySelectorAll(".filter-pill").forEach((btn) => {
+    document.querySelectorAll(".filter-pill[data-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.connFilter = btn.dataset.filter;
-        document.querySelectorAll(".filter-pill").forEach((b) => {
-          b.classList.toggle("active", b === btn);
-        });
+        syncConnectionControls();
         renderConnections();
       });
     });
@@ -1468,6 +2191,7 @@
     document.querySelectorAll("[data-export]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const format = btn.dataset.export;
+        closeExportMenu(true);
         if (isDesktopMode()) {
           try {
             const savedPath = await window.go.main.DesktopApp.SaveExport(format);
@@ -1492,53 +2216,134 @@
       const useQUIC = Boolean(quicCb && quicCb.checked);
       if (!target) return;
 
+      const parsed = parseProbeTarget(target);
+      const transport = normalizeTransport(useQUIC ? "quic" : "tcp");
+      const assoc = state.probeTarget;
+      const matchesAssoc = Boolean(
+        assoc &&
+        parsed.port === assoc.port &&
+        transport === normalizeTransport(assoc.transport)
+      );
+      const applyTarget = matchesAssoc ? assoc : null;
+
       submitBtn.disabled = true;
       submitBtn.textContent = "Sondeando…";
       try {
+        let data = null;
+        let recordHistory = true;
         if (isDesktopMode()) {
-          const transport = useQUIC ? "quic" : "tcp";
-          const data = typeof window.go.main.DesktopApp.ProbeHostWithTransport === "function"
-            ? await window.go.main.DesktopApp.ProbeHostWithTransport(target, transport)
-            : await window.go.main.DesktopApp.ProbeHost(target);
-          renderProbeResult(data);
-          state.probeHistory.unshift(data);
-          renderProbeHistory();
-          return;
-        }
-        const resp = await fetch("/api/probe", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target, quic: useQUIC }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-          renderProbeResult({
-            host: target,
-            port: 0,
-            transport: useQUIC ? "quic" : "tcp",
-            server_state: "desconocido",
-            error: data.error || `HTTP ${resp.status}`,
-          });
+          if (applyTarget) {
+            try {
+              if (typeof window.go.main.DesktopApp.ProbeDestination === "function") {
+                data = await window.go.main.DesktopApp.ProbeDestination(
+                  applyTarget.ip,
+                  applyTarget.port,
+                  normalizeTransport(applyTarget.transport),
+                  parsed.host
+                );
+              } else {
+                throw new Error("ProbeDestination no disponible");
+              }
+            } catch (err) {
+              recordHistory = false;
+              data = {
+                host: parsed.host,
+                port: applyTarget.port,
+                transport: applyTarget.transport,
+                server_state: "desconocido",
+                error: String(err),
+              };
+            }
+          } else {
+            data = typeof window.go.main.DesktopApp.ProbeHostWithTransport === "function"
+              ? await window.go.main.DesktopApp.ProbeHostWithTransport(target, transport)
+              : await window.go.main.DesktopApp.ProbeHost(target);
+          }
         } else {
-          renderProbeResult(data);
+          const body = { host: parsed.host, port: parsed.port, quic: useQUIC };
+          if (applyTarget) {
+            body.apply_to = {
+              ip: applyTarget.ip,
+              port: applyTarget.port,
+              transport: normalizeTransport(applyTarget.transport),
+            };
+          }
+          const resp = await fetch("/api/probe", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const json = await resp.json();
+          if (!resp.ok) {
+            recordHistory = false;
+            data = {
+              host: parsed.host,
+              port: parsed.port,
+              transport,
+              server_state: "desconocido",
+              error: (json && json.error) || `HTTP ${resp.status}`,
+            };
+          } else {
+            data = json;
+          }
+        }
+
+        if (applyTarget) {
+          if (data.apply_reason === undefined && data.applied === undefined) {
+            data._applyNotice = {
+              text: `No se aplicó a ${applyTarget.label}: ${data.error || "motivo desconocido"}`,
+              applied: false,
+            };
+          } else if (data.applied) {
+            data._applyNotice = {
+              text: `Resultado aplicado a ${applyTarget.label}.`,
+              applied: true,
+            };
+          } else {
+            data._applyNotice = {
+              text: `No se aplicó a ${applyTarget.label}: ${data.apply_reason || data.error || "motivo desconocido"}`,
+              applied: false,
+            };
+          }
+          state.probeTargetOutcome = data._applyNotice;
+          renderProbeApplyNotice();
+        } else if (assoc) {
+          data._applyNotice = {
+            text: `Prueba independiente: no se aplicó a ${assoc.label} porque el puerto o el transporte indicado (${parsed.port}/${transport}) no coincide con el de la conexión (${assoc.port}/${normalizeTransport(assoc.transport)}).`,
+            applied: false,
+          };
+          state.probeTargetOutcome = data._applyNotice;
+          renderProbeApplyNotice();
+        }
+
+        renderProbeResult(data);
+        if (recordHistory) {
           state.probeHistory.unshift(data);
           renderProbeHistory();
         }
       } catch (err) {
-        renderProbeResult({
+        const errorData = {
           host: target,
           port: 0,
-          transport: useQUIC ? "quic" : "tcp",
+          transport,
           server_state: "desconocido",
           error: String(err),
-        });
+        };
+        if (assoc) {
+          errorData._applyNotice = {
+            text: `No se aplicó a ${assoc.label}: ${String(err)}`,
+            applied: false,
+          };
+          state.probeTargetOutcome = errorData._applyNotice;
+          renderProbeApplyNotice();
+        }
+        renderProbeResult(errorData);
       } finally {
         submitBtn.disabled = false;
         submitBtn.textContent = "Probar";
       }
-    });
-  }
+    });  }
 
   // Bootstrap
   initEvents();

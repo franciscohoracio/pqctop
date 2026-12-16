@@ -166,6 +166,27 @@ func (a *DesktopApp) ProbeHostWithTransport(target string, transport string) (mo
 	return a.sched.ProbeManualWithTransport(ctx, host, port, transport), nil
 }
 
+// ProbeDestination probes a session destination with the indicated DNS name and applies the
+// classified result and name to that destination.
+func (a *DesktopApp) ProbeDestination(ip string, port uint16, transport, hostname string) (model.AppliedProbeResult, error) {
+	if a.coord == nil {
+		return model.AppliedProbeResult{}, fmt.Errorf("coordinador no configurado")
+	}
+	ctx := a.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, applied, reason, err := a.coord.ProbeDestination(ctx, ip, port, transport, hostname)
+	if err != nil {
+		return model.AppliedProbeResult{}, err
+	}
+	return model.AppliedProbeResult{
+		ProbeResult: res,
+		Applied:     applied,
+		ApplyReason: reason,
+	}, nil
+}
+
 // SaveExport opens a native "Save As..." dialog and writes the requested export format (json, csv, md, cbom, cbom-anon).
 // Returns the chosen file path, or "" if the user cancelled the dialog.
 func (a *DesktopApp) SaveExport(format string) (string, error) {

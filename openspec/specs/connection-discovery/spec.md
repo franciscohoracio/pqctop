@@ -47,7 +47,7 @@ El sistema SHALL conservar durante toda la sesión cada conexión observada, con
 - **THEN** se actualiza el `last_seen` del registro existente en lugar de crear uno duplicado
 
 ### Requirement: Resolución de nombre de host con nivel de confianza
-El sistema SHALL intentar asociar a cada IP de destino un nombre de host y registrar la fuente y la confianza del nombre: `sni-observado` (alta), `dns-observado` (alta), `dns-cache` (alta), `ptr` (aproximada) o `certificado` (aproximada). Cuando haya varias fuentes, MUST prevalecer `sni-observado`, luego `dns-observado`, luego `dns-cache`, luego `ptr` y luego `certificado`. Sin fuente disponible, MUST usar solo la IP.
+El sistema SHALL intentar asociar a cada IP de destino un nombre de host y registrar la fuente y la confianza del nombre: `sni-observado` (alta), `dns-observado` (alta), `usuario` (alta o aproximada), `dns-cache` (alta), `ptr` (aproximada) o `certificado` (aproximada). Cuando haya varias fuentes, MUST prevalecer `sni-observado`, luego `dns-observado`, luego `usuario`, luego `dns-cache`, luego `ptr` y luego `certificado`. Sin fuente disponible, MUST usar solo la IP.
 
 #### Scenario: Caché DNS en Windows
 - **WHEN** en Windows la caché DNS del sistema contiene una entrada que resuelve a la IP de destino
@@ -80,6 +80,18 @@ El sistema SHALL intentar asociar a cada IP de destino un nombre de host y regis
 #### Scenario: IP compartida por varios nombres
 - **WHEN** una conexión ya se llama `www.google.com` por `dns-observado` y después se observa que su misma IP también resuelve `fonts.gstatic.com`
 - **THEN** la conexión existente conserva `www.google.com` y solo las conexiones nuevas hacia esa IP usan `fonts.gstatic.com`
+
+#### Scenario: Nombre indicado por el usuario con certificado válido
+- **WHEN** el usuario aplica `api.example.com` a un destino y el certificado recibido es válido para ese nombre
+- **THEN** el destino usa `api.example.com` con fuente `usuario` y confianza alta
+
+#### Scenario: Nombre indicado por el usuario sin verificar
+- **WHEN** el usuario aplica un nombre y el sondeo no obtiene un certificado válido para él (por ejemplo, en SSH o QUIC)
+- **THEN** el destino usa ese nombre con fuente `usuario` y confianza aproximada
+
+#### Scenario: SNI observado frente a nombre del usuario
+- **WHEN** un destino tiene un nombre `usuario` y después se observa un SNI distinto en una de sus conexiones
+- **THEN** esa conexión usa el SNI con fuente `sni-observado`
 
 ### Requirement: Enumeración de sockets UDP hacia puertos QUIC
 En macOS y Linux, en cada lectura periódica y sin permisos de administrador, el sistema SHALL leer también los sockets UDP conectados cuyo puerto remoto esté en la lista de puertos QUIC (por defecto 443). Cada uno MUST registrarse como conexión con transporte `quic`, con la misma atribución, exclusiones e historial que TCP. En Windows, donde la tabla UDP no expone la dirección remota, QUIC MUST descubrirse solo con la captura pasiva.
@@ -133,3 +145,14 @@ El sistema MUST descartar los nombres de las fuentes `dns-observado`, `dns-cache
 #### Scenario: SNI observado con dominio reservado
 - **WHEN** la captura observa un ClientHello con SNI `dev.test`
 - **THEN** el destino usa `dev.test` con fuente `sni-observado`, porque es el nombre que la aplicación pidió realmente
+
+### Requirement: Nombres de certificado validados
+Antes de usar un nombre del SAN o el CN de un certificado como nombre de host, el sistema SHALL comprobar que es un nombre DNS válido: etiquetas de 1 a 63 caracteres con letras, dígitos o guiones, sin guion al principio ni al final de la etiqueta, longitud total de hasta 253 caracteres y, como mucho, un comodín `*.` inicial. Un nombre que no cumpla MUST descartarse y probarse el siguiente; si ninguno cumple, el destino MUST quedarse solo con la IP.
+
+#### Scenario: SAN con caracteres de fórmula
+- **WHEN** el certificado obtenido sin SNI tiene como primer SAN `=HYPERLINK(...)` y como segundo `edge.example.com`
+- **THEN** el destino usa `edge.example.com` con fuente `certificado`
+
+#### Scenario: Ningún nombre válido
+- **WHEN** ningún SAN ni el CN del certificado es un nombre DNS válido
+- **THEN** el destino conserva solo la IP

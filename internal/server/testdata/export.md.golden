@@ -17,9 +17,9 @@ Generado: 2026-12-12T12:00:00Z
 
 | Aplicación | Versión | Capacidad cliente | Destinos | Peor veredicto | Acción recomendada |
 | :--- | :--- | :--- | ---: | :--- | :--- |
-| LegacyApp | — | desconocido | 1 | Sin cifrar | Conexión en texto claro sin cifrado; migra a un protocolo cifrado si está disponible. |
+| LegacyApp | — | desconocido | 1 | Sin cifrar | 1 de 1 destinos \(insecure.example:80\): Conexión en texto claro sin cifrado; migra a un protocolo cifrado si está disponible. |
 | Google Chrome | 131.0.6778.85 | soporta | 1 | Protegida \(probable\) | Protección probable contra harvest now, decrypt later \(no se observa la negociación real\). |
-| @evil | — | desconocido | 1 | Indeterminado | Estado indeterminado \(sondeo pendiente\). |
+| @evil | — | desconocido | 1 | Indeterminado | 1 de 1 destinos \(=HYPERLINK\("evil.example","x"\):443\): Estado indeterminado \(sondeo pendiente\). Espera a que termine el sondeo. |
 
 ## Destinos
 

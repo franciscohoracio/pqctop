@@ -31,6 +31,9 @@
     "destinations_without_pqc": 1,
     "possible_downgrade_connections": 0,
     "indeterminate_connections": 1,
+    "indeterminate_by_cause": {
+      "pendiente": 1
+    },
     "coverage_percent": 66.66666666666667
   },
   "apps": [
@@ -47,7 +50,18 @@
       "verdict_counts": {
         "sin-cifrar": 1
       },
-      "action": "Conexión en texto claro sin cifrado; migra a un protocolo cifrado si está disponible."
+      "findings": [
+        {
+          "verdict": "sin-cifrar",
+          "count": 1,
+          "destinations": [
+            "insecure.example:80"
+          ],
+          "action": "Conexión en texto claro sin cifrado; migra a un protocolo cifrado si está disponible.",
+          "owner": "usuario"
+        }
+      ],
+      "action": "1 de 1 destinos (insecure.example:80): Conexión en texto claro sin cifrado; migra a un protocolo cifrado si está disponible."
     },
     {
       "app_name": "Google Chrome",
@@ -68,6 +82,7 @@
       "verdict_counts": {
         "protegida": 1
       },
+      "findings": [],
       "action": "Protección probable contra harvest now, decrypt later (no se observa la negociación real)."
     },
     {
@@ -83,7 +98,18 @@
       "verdict_counts": {
         "indeterminado": 1
       },
-      "action": "Estado indeterminado (sondeo pendiente)."
+      "findings": [
+        {
+          "verdict": "indeterminado",
+          "count": 1,
+          "destinations": [
+            "=HYPERLINK(\"evil.example\",\"x\"):443"
+          ],
+          "action": "Estado indeterminado (sondeo pendiente). Espera a que termine el sondeo.",
+          "owner": "verificar"
+        }
+      ],
+      "action": "1 de 1 destinos (=HYPERLINK(\"evil.example\",\"x\"):443): Estado indeterminado (sondeo pendiente). Espera a que termine el sondeo."
     }
   ],
   "connections": [
@@ -190,7 +216,8 @@
       "verdict": "indeterminado",
       "verdict_label": "Indeterminado",
       "verdict_reason": "sondeo pendiente",
-      "action": "Estado indeterminado (sondeo pendiente)."
+      "indeterminate_cause": "pendiente",
+      "action": "Estado indeterminado (sondeo pendiente). Espera a que termine el sondeo."
     }
   ]
 }

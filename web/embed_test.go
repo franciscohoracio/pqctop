@@ -78,6 +78,25 @@ func TestStaticAssetsEmbeddedAndCSPCompliant(t *testing.T) {
 		"detail-path-box",
 		"detail-path",
 		"detail-copy-path",
+		`id="apps-search"`,
+		`data-app-filter="update"`,
+		`data-app-filter="user"`,
+		`data-sort="name"`,
+		`data-card-action="conn-indeterminate"`,
+		`data-filter="indeterminate"`,
+		`id="provenance-line"`,
+		`id="export-toggle"`,
+		`id="export-menu"`,
+		`id="probe-apply-notice"`,
+		`id="detail-findings"`,
+		"Exportar",
+		// Help topics added by improve-actionability-and-clarity.
+		"Apps por actualizar",
+		"falta-nombre",
+		"no-auditado",
+		"Nombre indicado por el usuario",
+		"Electron 34",
+		"compilada con Go 1.24",
 	} {
 		if !strings.Contains(html, requiredHTML) {
 			t.Errorf("index.html missing required element/class %q", requiredHTML)
@@ -97,6 +116,16 @@ func TestStaticAssetsEmbeddedAndCSPCompliant(t *testing.T) {
 		".preflight-list",
 		".preflight-item",
 		".remediation-cmd-box",
+		".card-button",
+		".export-menu",
+		".sort-btn",
+		".dest-group",
+		".detail-findings",
+		".provenance-line",
+		".probe-apply-notice",
+		".cert-expiry-warning",
+		".cert-expiry-expired",
+		".name-source-tag",
 	} {
 		if !strings.Contains(css, requiredCSS) {
 			t.Errorf("styles.css missing required selector %q", requiredCSS)
@@ -116,6 +145,17 @@ func TestStaticAssetsEmbeddedAndCSPCompliant(t *testing.T) {
 		// Desktop mode opens external links (Npcap download, Help) in the system browser.
 		"runtime.BrowserOpenURL",
 		"openExternalLinksInSystemBrowser",
+		// Live-update state, apps search/sort/filter, grouped detail, manual apply and export menu.
+		"captureFocusScroll",
+		"expandedDestGroups",
+		"indeterminate_by_cause",
+		"OWNER_GROUPS",
+		"Cancelar asociación",
+		"ProbeDestination",
+		"apply_to",
+		"exportMenuOpen",
+		"cert-expiry-warning",
+		"source_url",
 	} {
 		if !strings.Contains(js, requiredJS) {
 			t.Errorf("app.js missing required feature marker %q", requiredJS)
