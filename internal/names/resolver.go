@@ -373,6 +373,16 @@ var reservedTLDs = map[string]struct{}{
 	"local":     {},
 }
 
+// NormalizeObservedSNI normalizes and validates an SNI value learned from passive capture.
+// Invalid values (control characters, wildcards, oversized or malformed names) return "".
+func NormalizeObservedSNI(raw string) string {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+	if h == "" || strings.HasPrefix(h, "*.") || !IsValidDNSName(h) {
+		return ""
+	}
+	return h
+}
+
 // IsReservedName reports whether h belongs to a special-use domain that never resolves on the
 // public Internet (.invalid, .test, .example, .localhost, .local), case-insensitively and with
 // or without a trailing dot. Only the last label is checked, so "example.com" is not reserved.

@@ -69,4 +69,13 @@ func TestEscapeMDNeutralizesLinksAndHTML(t *testing.T) {
 	if strings.Contains(md, "[click](http://evil.example)") {
 		t.Errorf("Markdown report renders an injected link:\n%s", md)
 	}
+
+	// Control/bidi characters from remote data must not survive raw in Markdown.
+	got = escapeMD("ssh\x1b[2J\x07\u202een")
+	if strings.ContainsAny(got, "\x1b\x07\u202e") {
+		t.Errorf("escapeMD kept raw control/bidi characters: %q", got)
+	}
+	if !strings.Contains(got, `\u001b`) || !strings.Contains(got, `\u202e`) {
+		t.Errorf("escapeMD = %q, want escaped control and bidi characters", got)
+	}
 }

@@ -93,8 +93,11 @@ func TestSecurityMiddlewareScenarios(t *testing.T) {
 		if c.Name != CookieName || c.Value != token || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
 			t.Errorf("unexpected cookie attributes: %+v", c)
 		}
-		if csp := rec.Header().Get("Content-Security-Policy"); csp != "default-src 'self'" {
-			t.Errorf("CSP = %q, want \"default-src 'self'\"", csp)
+		if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "base-uri 'none'") {
+			t.Errorf("CSP = %q, want hardened default-src/frame-ancestors/base-uri directives", csp)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "" {
+			t.Errorf("bootstrap Cache-Control = %q, want empty", cc)
 		}
 
 		// Subsequent request with that cookie succeeds.
@@ -105,6 +108,9 @@ func TestSecurityMiddlewareScenarios(t *testing.T) {
 		h.ServeHTTP(rec2, req2)
 		if rec2.Code != http.StatusOK {
 			t.Fatalf("authenticated request status = %d, want 200", rec2.Code)
+		}
+		if cc := rec2.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("API Cache-Control = %q, want no-store", cc)
 		}
 	})
 

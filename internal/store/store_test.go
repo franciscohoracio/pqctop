@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -605,3 +606,47 @@ func TestStoreObservedSNIBehindCDNAndECH(t *testing.T) {
 	}
 }
 
+func TestStoreRejectsInvalidObservedSNI(t *testing.T) {
+	st := New()
+	defer st.Close()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	st.UpsertConnections([]model.Connection{
+		{PID: 9, AppName: "app", Executable: "/bin/app", Transport: model.TransportTCP, RemoteIP: "203.0.113.9", RemotePort: 443, Active: true, FirstSeen: now, LastSeen: now},
+	})
+	badSNIs := []string{
+		"evil\x1b[2J.example",
+		"bad name.example",
+		"*.wildcard.example",
+		strings.Repeat("a", 64) + ".example",
+	}
+	for _, bad := range badSNIs {
+		st.RecordObservation(model.Connection{
+			PID: 9, AppName: "app", Executable: "/bin/app", Transport: model.TransportTCP, RemoteIP: "203.0.113.9", RemotePort: 443,
+		}, model.Observation{
+			Transport: model.TransportTCP, Protocol: "tls", TLSVersion: model.TLSVersion13,
+			SNI: bad, SelectedGroupID: model.CurveX25519MLKEM768, SelectedGroup: "X25519MLKEM768", ObservedAt: now,
+		})
+	}
+	conn, ok := st.GetConnection(ConnKey{App: "/bin/app", RemoteIP: "203.0.113.9", RemotePort: 443, Transport: model.TransportTCP})
+	if !ok {
+		t.Fatal("missing connection")
+	}
+	if conn.Hostname != "" {
+		t.Errorf("invalid SNI was stored as Hostname: %q", conn.Hostname)
+	}
+	if conn.Observation != nil && conn.Observation.SNI != "" {
+		t.Errorf("invalid SNI was stored in Observation: %q", conn.Observation.SNI)
+	}
+
+	// A valid SNI with uppercase/trailing dot is normalized and accepted.
+	st.RecordObservation(model.Connection{
+		PID: 9, AppName: "app", Executable: "/bin/app", Transport: model.TransportTCP, RemoteIP: "203.0.113.9", RemotePort: 443,
+	}, model.Observation{
+		Transport: model.TransportTCP, Protocol: "tls", TLSVersion: model.TLSVersion13,
+		SNI: "API.Example.COM.", SelectedGroupID: model.CurveX25519MLKEM768, SelectedGroup: "X25519MLKEM768", ObservedAt: now,
+	})
+	conn, _ = st.GetConnection(ConnKey{App: "/bin/app", RemoteIP: "203.0.113.9", RemotePort: 443, Transport: model.TransportTCP})
+	if conn.Hostname != "api.example.com" {
+		t.Errorf("normalized SNI hostname = %q, want api.example.com", conn.Hostname)
+	}
+}

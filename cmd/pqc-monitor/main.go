@@ -422,7 +422,14 @@ func runLocalServerWithContext(ctx context.Context, cfg cliConfig, stdout, stder
 	}
 
 	startupURL := fmt.Sprintf("http://127.0.0.1:%d/?t=%s", boundPort, token)
-	fmt.Fprintf(stdout, "pqc-monitor escuchando en %s\n", startupURL)
+	// Do not print the session token during normal use; the browser receives the one-time
+	// bootstrap URL directly. Keep it in stdout only for --no-browser, where the user needs
+	// the URL to open the local GUI manually.
+	displayURL := fmt.Sprintf("http://127.0.0.1:%d/", boundPort)
+	if cfg.NoBrowser {
+		displayURL = startupURL
+	}
+	fmt.Fprintf(stdout, "pqc-monitor escuchando en %s\n", displayURL)
 
 	if !cfg.NoBrowser {
 		if err := openBrowserFn(startupURL); err != nil {
@@ -557,7 +564,7 @@ func runProbeCmd(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintln(stdout)
 			}
 			if res.Error != "" {
-				fmt.Fprintf(stderr, "error sondeando %s:%d: %s\n", res.Host, res.Port, res.Error)
+				fmt.Fprintf(stderr, "error sondeando %s:%d: %s\n", sanitizeTerminalText(res.Host), res.Port, sanitizeTerminalText(res.Error))
 				continue
 			}
 			printProbeText(stdout, res)
@@ -573,33 +580,52 @@ func runProbeCmd(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// sanitizeTerminalText escapes ASCII control characters, C1 controls and Unicode bidi
+// controls from remote or untrusted values before printing them to a terminal or Markdown.
+// Printable text (including Spanish accents) is left unchanged.
+func sanitizeTerminalText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		case (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func printProbeText(w io.Writer, res model.ProbeResult) {
-	fmt.Fprintf(w, "Destino:     %s:%d\n", res.Host, res.Port)
+	safe := sanitizeTerminalText
+	fmt.Fprintf(w, "Destino:     %s:%d\n", safe(res.Host), res.Port)
 	if res.Transport != "" {
 		fmt.Fprintf(w, "Transporte:  %s\n", strings.ToUpper(res.Transport))
 	}
 	fmt.Fprintf(w, "Protocolo:   %s\n", strings.ToUpper(res.Protocol))
 	fmt.Fprintf(w, "Estado:      %s\n", res.ServerState)
 	if res.Reason != "" {
-		fmt.Fprintf(w, "Motivo:      %s\n", res.Reason)
+		fmt.Fprintf(w, "Motivo:      %s\n", safe(res.Reason))
 	}
 
 	if res.Protocol == "tls" {
-		fmt.Fprintf(w, "Versión TLS: %s\n", res.TLSVersionName)
+		fmt.Fprintf(w, "Versión TLS: %s\n", safe(res.TLSVersionName))
 		if res.CurveName != "" {
-			fmt.Fprintf(w, "Grupo KEX:   %s (0x%04x)\n", res.CurveName, res.CurveID)
+			fmt.Fprintf(w, "Grupo KEX:   %s (0x%04x)\n", safe(res.CurveName), res.CurveID)
 		}
 		if res.CipherSuite != "" {
-			fmt.Fprintf(w, "Suite:       %s\n", res.CipherSuite)
+			fmt.Fprintf(w, "Suite:       %s\n", safe(res.CipherSuite))
 		}
 		if res.Certificate != nil {
 			c := res.Certificate
 			validity := "válido"
 			if !c.Valid {
-				validity = fmt.Sprintf("no válido (%s)", c.VerifyError)
+				validity = fmt.Sprintf("no válido (%s)", safe(c.VerifyError))
 			}
-			fmt.Fprintf(w, "Certificado: %s (%s %d bits, %s)\n", c.Subject, c.KeyAlgorithm, c.KeySize, c.SignatureAlgorithm)
-			fmt.Fprintf(w, "Emisor:      %s\n", c.Issuer)
+			fmt.Fprintf(w, "Certificado: %s (%s %d bits, %s)\n", safe(c.Subject), safe(c.KeyAlgorithm), c.KeySize, safe(c.SignatureAlgorithm))
+			fmt.Fprintf(w, "Emisor:      %s\n", safe(c.Issuer))
 			fmt.Fprintf(w, "Vence:       %s\n", c.NotAfter.Format(time.RFC3339))
 			fmt.Fprintf(w, "Confianza:   %s\n", validity)
 		}
@@ -607,13 +633,13 @@ func printProbeText(w io.Writer, res model.ProbeResult) {
 
 	if res.Protocol == "ssh" {
 		if res.SSHBanner != "" {
-			fmt.Fprintf(w, "Banner SSH:  %s\n", res.SSHBanner)
+			fmt.Fprintf(w, "Banner SSH:  %s\n", safe(res.SSHBanner))
 		}
 		if len(res.SSHKEXAlgorithms) > 0 {
-			fmt.Fprintf(w, "KEX SSH:     %s\n", strings.Join(res.SSHKEXAlgorithms, ", "))
+			fmt.Fprintf(w, "KEX SSH:     %s\n", safe(strings.Join(res.SSHKEXAlgorithms, ", ")))
 		}
 		if len(res.SSHHostKeyAlgorithms) > 0 {
-			fmt.Fprintf(w, "Host keys:   %s\n", strings.Join(res.SSHHostKeyAlgorithms, ", "))
+			fmt.Fprintf(w, "Host keys:   %s\n", safe(strings.Join(res.SSHHostKeyAlgorithms, ", ")))
 		}
 	}
 }

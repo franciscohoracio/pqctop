@@ -352,6 +352,22 @@ func TestResolverObservedNames(t *testing.T) {
 	}
 }
 
+func TestNormalizeObservedSNI(t *testing.T) {
+	cases := map[string]string{
+		"API.Example.COM.":                   "api.example.com",
+		"cloudflare-ech.com":                 "cloudflare-ech.com",
+		"evil\x1b[2J.example":                "",
+		"*.wildcard.example":                 "",
+		"bad name.example":                   "",
+		strings.Repeat("a", 64) + ".example": "",
+	}
+	for in, want := range cases {
+		if got := NormalizeObservedSNI(in); got != want {
+			t.Errorf("NormalizeObservedSNI(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestResolverObservedNamesCapAndPrune(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	r := NewResolver(WithClock(func() time.Time { return now }), WithDNSCacheReader(func() map[string]string { return nil }))

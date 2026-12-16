@@ -320,6 +320,7 @@ func (s *Store) RecordObservation(connTemplate model.Connection, obs model.Obser
 	if obs.ObservedAt.IsZero() {
 		obs.ObservedAt = s.now().UTC()
 	}
+	obs.SNI = names.NormalizeObservedSNI(obs.SNI)
 
 	key := KeyFor(connTemplate)
 	c, exists := s.conns[key]
@@ -364,7 +365,7 @@ func (s *Store) RecordObservation(connTemplate model.Connection, obs model.Obser
 	// SNI assignment per design D6 & spec passive-capture/connection-discovery:
 	// - Assigned specifically to this connection with source sni-observado (alta), marking ECH.
 	// - For other connections on the same IP, only used as a candidate when they have no hostname.
-	if sni := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(obs.SNI), ".")); sni != "" {
+	if sni := obs.SNI; sni != "" {
 		if obs.ECH {
 			// ECH outer SNI is marked as the ECH front name, not the real inner service name.
 			c.ECHFront = true

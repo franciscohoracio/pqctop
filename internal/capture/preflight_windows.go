@@ -42,7 +42,7 @@ func collectWindowsPreflightFacts() windowsPreflightFacts {
 	)
 	if int32(ret) != 0 || alldevs == nil {
 		f.AdminRestricted = true
-		f.OpenError = cStringToGo(&errBuf[0])
+		f.OpenError = cStringToGo(&errBuf[0], len(errBuf))
 		return f
 	}
 	defer lib.freealldevs.Call(uintptr(unsafe.Pointer(alldevs)))
@@ -52,8 +52,8 @@ func collectWindowsPreflightFacts() windowsPreflightFacts {
 		if dev.Flags&0x1 != 0 || dev.Addresses == 0 || dev.Name == nil {
 			continue
 		}
-		devName := cStringToGo(dev.Name)
-		desc := cStringToGo(dev.Description)
+		devName := cStringToGo(dev.Name, 512)
+		desc := cStringToGo(dev.Description, 512)
 		if desc == "" {
 			desc = devName
 		}
@@ -77,7 +77,7 @@ func collectWindowsPreflightFacts() windowsPreflightFacts {
 			lib.closeProc.Call(handle)
 			f.OpenOK = true
 		} else if f.OpenError == "" {
-			f.OpenError = cStringToGo(&openErrBuf[0])
+			f.OpenError = cStringToGo(&openErrBuf[0], len(openErrBuf))
 		}
 	}
 

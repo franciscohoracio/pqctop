@@ -363,11 +363,8 @@ func (c *coordinator) applyAttributedObservation(ctx context.Context, match sock
 
 	// Design D7: Confirm possible downgrade by probing the exact IP with the observed SNI and transport.
 	if needsDowngradeConfirmation(capObs.Observation) {
-		sni := capObs.Observation.SNI
-		if capObs.Observation.ECH {
-			// For ECH, outer SNI is the front name; still valid for connecting to the front.
-			sni = capObs.Observation.SNI
-		}
+		// For ECH, outer SNI is the front name; still valid for connecting to the front.
+		sni := names.NormalizeObservedSNI(capObs.Observation.SNI)
 		go func(ck store.ConnKey, ip string, port uint16, hostSNI, transport string) {
 			probeCtx, cancel := context.WithTimeout(ctx, probe.DefaultTimeout+time.Second)
 			defer cancel()
@@ -379,7 +376,7 @@ func (c *coordinator) applyAttributedObservation(ctx context.Context, match sock
 
 	// If an observed non-ECH SNI arrived for a destination whose previous probe had no SNI or failed SNI,
 	// trigger a fresh probe with the observed SNI.
-	if sni := capObs.Observation.SNI; sni != "" && !capObs.Observation.ECH {
+	if sni := names.NormalizeObservedSNI(capObs.Observation.SNI); sni != "" && !capObs.Observation.ECH {
 		if existing, ok := c.st.GetConnection(connKey); ok {
 			if existing.Probe == nil || existing.Probe.SNIRequired || !strings.EqualFold(existing.Probe.SNI, sni) {
 				go func(ck store.ConnKey, ip string, port uint16, hostSNI, transport string) {

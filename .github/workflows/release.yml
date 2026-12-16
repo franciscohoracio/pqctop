@@ -22,7 +22,8 @@ env:
   RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
 
 permissions:
-  contents: write
+  # Least privilege: build jobs only need read access; the publish job requests contents: write.
+  contents: read
   # Read access to workflow artifacts lets SignPath fetch the unsigned Windows binary.
   actions: read
 
@@ -56,10 +57,10 @@ jobs:
             arch: arm64
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
@@ -114,7 +115,7 @@ jobs:
       - name: Upload unsigned Windows binary for SignPath
         if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'push' || inputs.sign)
         id: unsigned
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: signpath-unsigned-windows-${{ matrix.arch }}
           path: dist/pqc-monitor.exe
@@ -123,7 +124,7 @@ jobs:
 
       - name: Sign Windows binary with SignPath
         if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'push' || inputs.sign)
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -172,7 +173,7 @@ jobs:
           tar -czf "release-assets/pqc-monitor_${VERSION}_linux_${{ matrix.arch }}.tar.gz" -C dist pqc-monitor LICENSE README.md
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: asset-${{ matrix.name }}
           path: release-assets/*
@@ -183,9 +184,11 @@ jobs:
     # Manual dry runs never publish.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
           # Only packaged release assets; never the unsigned binary uploaded for SignPath.
@@ -199,7 +202,7 @@ jobs:
           cat checksums.txt
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
           files: release-assets/*

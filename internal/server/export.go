@@ -377,5 +377,23 @@ var mdEscaper = strings.NewReplacer(
 )
 
 func escapeMD(s string) string {
-	return mdEscaper.Replace(s)
+	return escapeControlChars(mdEscaper.Replace(s))
+}
+
+// escapeControlChars escapes ASCII control characters, C1 controls and Unicode bidi
+// controls that survive Markdown escaping (for example ESC sequences from an SSH banner
+// or a certificate subject) so viewing the report in a terminal is safe.
+func escapeControlChars(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		case (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

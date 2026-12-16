@@ -53,10 +53,13 @@ func securityMiddleware(port int, token string, next http.Handler) http.Handler 
 		}
 
 		// 2. Apply security headers; never emit CORS headers.
-		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 
 		// 3. Validate session token (cookie first, then bootstrap GET /?t=<token>, then API token).
 		authenticated := false

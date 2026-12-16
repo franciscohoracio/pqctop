@@ -154,7 +154,9 @@ Si quieres usar la interfaz desde el navegador o en un entorno sin entorno gráf
 go run ./cmd/pqc-monitor --web --no-browser --port 8080
 ```
 
-En modo `--web` el servidor escucha exclusivamente en `127.0.0.1` y protege toda la API (`/api/snapshot`, `/api/events`, `/api/probe`, `/api/capture`, `/api/export`) con token aleatorio de 128 bits (`HttpOnly`/`SameSite=Strict`), validación de `Host`, `Origin` y `Content-Security-Policy: default-src 'self'`.
+En modo `--web` el servidor escucha exclusivamente en `127.0.0.1` y protege toda la API (`/api/snapshot`, `/api/events`, `/api/probe`, `/api/capture`, `/api/export`) con token aleatorio de 128 bits (`HttpOnly`/`SameSite=Strict`), validación de `Host`, `Origin`, `Cache-Control: no-store` en `/api/*` y CSP restrictiva (`default-src 'self'`, `base-uri 'none'`, `form-action 'self'`, `frame-ancestors 'none'`, `object-src 'none'`).
+
+Cuando `--web` abre el navegador automáticamente, el token no se imprime en `stdout`; se entrega solo en la URL de arranque que recibe el navegador. Con `--no-browser` se imprime la URL con token para que puedas abrir la interfaz manualmente; trátala como un secreto de la sesión.
 
 ### Referencia de flags
 
@@ -196,7 +198,7 @@ Sondea uno o varios hosts en paralelo (por TLS/SSH o por QUIC v1 si se indica `-
 
 Disponible desde el botón **CBOM** en la GUI, en `/api/export?format=cbom` en modo `--web`, y por `stdout` con `--cbom`.
 
-**CBOM anónimo.** Para compartir el inventario fuera de la organización, el botón **CBOM anónimo**, `/api/export?format=cbom&anonymize=1` o `--cbom --anonymize` sustituyen el nombre del equipo por `equipo-anonimo` y el directorio personal de las rutas (`/Users/<usuario>`, `/home/<usuario>`, `C:\Users\<usuario>`) por `~`, y añaden `pqc-monitor:anonymized=true` en `metadata`. El resto del inventario es idéntico.
+**CBOM anónimo.** El botón **CBOM anónimo**, `/api/export?format=cbom&anonymize=1` o `--cbom --anonymize` sustituyen el nombre del equipo por `equipo-anonimo` y el prefijo del directorio personal de las rutas (`/Users/<usuario>`, `/home/<usuario>`, `C:\Users\<usuario>`) por `~`, y añaden `pqc-monitor:anonymized=true` en `metadata`. El resto del inventario es idéntico: **no elimina** destinos, direcciones IP, nombres SNI/DNS, certificados, nombres de aplicaciones ni rutas fuera del directorio personal. Revísalo antes de compartirlo fuera de la organización.
 
 ## Procedencia y seguridad de las exportaciones
 

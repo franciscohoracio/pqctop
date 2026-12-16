@@ -228,7 +228,7 @@ func (a *DesktopApp) SaveExport(format string) (string, error) {
 		return "", nil
 	}
 
-	if err := os.WriteFile(targetPath, data, 0o644); err != nil {
+	if err := os.WriteFile(targetPath, data, 0o600); err != nil {
 		return "", fmt.Errorf("guardando archivo %s: %w", targetPath, err)
 	}
 	return targetPath, nil

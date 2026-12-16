@@ -16,17 +16,17 @@ import (
 )
 
 type wpcapLib struct {
-	dll              *windows.DLL
-	findalldevs      *windows.Proc
-	freealldevs      *windows.Proc
-	openLive         *windows.Proc
-	datalink         *windows.Proc
-	compile          *windows.Proc
-	setfilter        *windows.Proc
-	freecode         *windows.Proc
-	nextEx           *windows.Proc
-	closeProc        *windows.Proc
-	breakloop        *windows.Proc // optional: interrupts a blocked pcap_next_ex
+	dll         *windows.DLL
+	findalldevs *windows.Proc
+	freealldevs *windows.Proc
+	openLive    *windows.Proc
+	datalink    *windows.Proc
+	compile     *windows.Proc
+	setfilter   *windows.Proc
+	freecode    *windows.Proc
+	nextEx      *windows.Proc
+	closeProc   *windows.Proc
+	breakloop   *windows.Proc // optional: interrupts a blocked pcap_next_ex
 }
 
 // pcapIf matches Npcap's struct pcap_if (64-bit Windows layout).
@@ -162,8 +162,8 @@ func defaultOpenSources(cfg ManagerConfig) ([]Source, error) {
 		if dev.Flags&0x1 != 0 || dev.Addresses == 0 || dev.Name == nil {
 			continue
 		}
-		devName := cStringToGo(dev.Name)
-		desc := cStringToGo(dev.Description)
+		devName := cStringToGo(dev.Name, 512)
+		desc := cStringToGo(dev.Description, 512)
 		if desc == "" {
 			desc = devName
 		}
@@ -205,7 +205,7 @@ func (s *windowsNpcapSource) Open() error {
 		uintptr(unsafe.Pointer(&errBuf[0])),
 	)
 	if handle == 0 {
-		return fmt.Errorf("pcap_open_live(%s): %s", s.devName, cStringToGo(&errBuf[0]))
+		return fmt.Errorf("pcap_open_live(%s): %s", s.devName, cStringToGo(&errBuf[0], len(errBuf)))
 	}
 
 	dltRet, _, _ := s.lib.datalink.Call(handle)
@@ -394,12 +394,12 @@ func buildNpcapFilterExpr(cfg ManagerConfig) string {
 	return strings.Join(parts, " or ")
 }
 
-func cStringToGo(p *byte) string {
-	if p == nil {
+func cStringToGo(p *byte, max int) string {
+	if p == nil || max <= 0 {
 		return ""
 	}
 	var b []byte
-	for i := uintptr(0); i < 512; i++ {
+	for i := uintptr(0); i < uintptr(max); i++ {
 		c := *(*byte)(unsafe.Add(unsafe.Pointer(p), i))
 		if c == 0 {
 			break

@@ -238,12 +238,39 @@ func TestRunLocalServerWithContext(t *testing.T) {
 		t.Fatalf("server did not print startup URL in time (stdout=%q, stderr=%q)", stdout.String(), stderr.String())
 	}
 
-	// Verify /api/snapshot responds 200 when authenticated with the printed token.
-	base, token, ok := strings.Cut(startupURL, "/?t=")
-	if !ok {
+	// With browser auto-open, stdout must not leak the session token.
+	if strings.Contains(startupURL, "?t=") || strings.Contains(startupURL, "=") {
+		cancel()
+		t.Fatalf("startup URL printed to stdout leaked a query token: %q", startupURL)
+	}
+	if !strings.HasSuffix(startupURL, "/") {
 		cancel()
 		t.Fatalf("unexpected startup URL format: %q", startupURL)
 	}
+
+	// Wait until openBrowserFn has captured the tokenized bootstrap URL.
+	deadline = time.Now().Add(2 * time.Second)
+	var gotOpenURL string
+	for time.Now().Before(deadline) {
+		openMu.Lock()
+		gotOpenURL = openedURL
+		openMu.Unlock()
+		if gotOpenURL != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	base, token, ok := strings.Cut(gotOpenURL, "/?t=")
+	if !ok {
+		cancel()
+		t.Fatalf("unexpected openBrowserFn URL format: %q", gotOpenURL)
+	}
+	if base != strings.TrimSuffix(startupURL, "/") {
+		cancel()
+		t.Fatalf("openBrowserFn base = %q, want %q", base, strings.TrimSuffix(startupURL, "/"))
+	}
+
+	// Verify /api/snapshot responds 200 when authenticated with the bootstrap token.
 	req, _ := http.NewRequest(http.MethodGet, base+"/api/snapshot", nil)
 	req.Header.Set("X-PQC-Token", token)
 	resp, err := http.DefaultClient.Do(req)
@@ -260,12 +287,6 @@ func TestRunLocalServerWithContext(t *testing.T) {
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("runLocalServerWithContext returned error: %v", err)
-	}
-	openMu.Lock()
-	gotOpenURL := openedURL
-	openMu.Unlock()
-	if gotOpenURL != startupURL {
-		t.Errorf("openBrowserFn URL = %q, want %q", gotOpenURL, startupURL)
 	}
 	if !strings.Contains(stderr.String(), "aviso: no se pudo abrir el navegador") {
 		t.Errorf("expected browser open warning on stderr, got %q", stderr.String())
@@ -369,6 +390,22 @@ func TestPrintProbeText(t *testing.T) {
 		if !strings.Contains(sshOut, want) {
 			t.Errorf("SSH printProbeText missing %q in:\n%s", want, sshOut)
 		}
+	}
+
+	// Remote-controlled ESC/control sequences must be escaped, not emitted raw.
+	buf.Reset()
+	printProbeText(&buf, model.ProbeResult{
+		Host:      "evil.example",
+		Port:      22,
+		Protocol:  "ssh",
+		SSHBanner: "SSH-2.0-\x1b]52;c;cHduZWQ=\x07\x1b[2JOpenSSH",
+	})
+	out := buf.String()
+	if strings.ContainsAny(out, "\x1b\x07") {
+		t.Errorf("printProbeText emitted raw terminal control bytes: %q", out)
+	}
+	if !strings.Contains(out, `\u001b`) {
+		t.Errorf("printProbeText did not escape ESC visibly: %q", out)
 	}
 }
 
