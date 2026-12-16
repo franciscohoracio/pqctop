@@ -75,10 +75,18 @@ func hasElectronResources(dir string) bool {
 // the parent application's bundle (e.g. "/Applications/Google Chrome.app").
 func outermostAppBundle(exePath string) (string, bool) {
 	cleaned := filepath.Clean(exePath)
-	parts := strings.Split(cleaned, string(filepath.Separator))
+	sep := string(filepath.Separator)
+	volume := filepath.VolumeName(cleaned)
+	rest := strings.TrimPrefix(cleaned, volume)
+	parts := strings.Split(rest, sep)
 	var acc string
-	if filepath.IsAbs(cleaned) {
-		acc = string(filepath.Separator)
+	if volume != "" {
+		acc = volume
+		if strings.HasPrefix(rest, sep) {
+			acc += sep
+		}
+	} else if strings.HasPrefix(rest, sep) {
+		acc = sep
 	}
 	for _, part := range parts {
 		if part == "" {
