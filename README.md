@@ -26,7 +26,7 @@ Aplicación de escritorio open source (Apache-2.0) multiplataforma (**macOS, Win
 
 **Probar host:** sondeo bajo demanda de cualquier `host[:puerto]` por TLS, SSH o QUIC, con historial de la sesión. Al abrirlo desde una conexión indeterminada se puede aplicar el resultado al destino de origen (o cancelar la asociación); la prueba se conecta a la IP y puerto de la conexión y envía el nombre indicado como SNI.
 
-![Prueba manual de cloudflare.com negociando X25519MLKEM768](docs/screenshots/gui-probe.png)
+![Prueba manual de api.example.com aplicada al destino 203.0.113.10:443, que negocia X25519MLKEM768](docs/screenshots/gui-probe.png)
 
 **Activar captura pasiva:** diagnóstico de requisitos de solo lectura (sin pedir privilegios) y explicación de qué metadatos se leen antes de pedir tu consentimiento. Si falta algo (por ejemplo Npcap en Windows o el grupo `access_bpf` en macOS), muestra los pasos para habilitarlo.
 
@@ -146,12 +146,12 @@ go run ./cmd/pqc-monitor probe --json --quic cloudflare.com
 
 > **Cambio incompatible (JSON v0.2.0):** los snapshots `--json` y la exportación JSON añaden el veredicto `posible-downgrade` y los campos `transport`, `local_port`, `evidence`, `observation` y `capture`. El CSV añade las columnas `transporte` y `evidencia` al final.
 
-> **Cambio incompatible (JSON, acción y claridad):** en binarios Go, `client.version` y `client.min_version` dejan de contener la versión del compilador Go. La versión del runtime pasa a `client.runtime_version` y `client.runtime_min_version` (con `client.runtime: "Go"` o `"Electron"`), mientras que `client.version` y `client.min_version` son solo de la aplicación. El CBOM y las exportaciones leen la versión de la app, por lo que en apps Go sin versión de módulo el componente `application` ya no declara la versión de Go. Los scripts que leían `client.version` en apps Go deben usar los campos de runtime.
+> **Cambio incompatible (JSON v0.6.0):** en binarios Go, `client.version` y `client.min_version` dejan de contener la versión del compilador Go. La versión del runtime pasa a `client.runtime_version` y `client.runtime_min_version` (con `client.runtime: "Go"` o `"Electron"`), mientras que `client.version` y `client.min_version` son solo de la aplicación. El CBOM y las exportaciones leen la versión de la app, por lo que en apps Go sin versión de módulo el componente `application` ya no declara la versión de Go. Los scripts que leían `client.version` en apps Go deben usar los campos de runtime.
 
 **Campos JSON nuevos y criterios actualizados:**
 
 - `apps[].findings[]`: un hallazgo por cada veredicto distinto de `protegida`, en orden de severidad, con `verdict`, `count`, `destinations` (hasta tres destinos como `nombre:puerto` o `IP:puerto`, sin duplicados y ordenados), `more_destinations`, `action` y `owner` (`usuario`, `proveedor` o `verificar`).
-- `apps[].action`: describe el peor veredicto con alcance (`N de M destinos (...): acción`); si hay un hallazgo `actualiza-app` peor oculto, añade `Además: ...`. Es el mismo texto que usan la GUI, Markdown y JSON.
+- `apps[].action`: describe el peor veredicto con alcance (`N de M destinos (...): acción`); si hay un hallazgo `actualiza-app` oculto por un veredicto peor, añade `Además: ...`. Es el mismo texto que usan la GUI, Markdown y JSON.
 - `summary.apps_to_update`: ahora cuenta **toda app con al menos un destino `actualiza-app`**, aunque su peor veredicto sea otro (por ejemplo, `sin-cifrar`). Puede ser mayor que antes con los mismos datos.
 - `connections[].indeterminate_cause`: causa única de una conexión `indeterminado`: `pendiente`, `excluido`, `no-auditado`, `falta-nombre` (rechazo sin SNI) o `error`. Las conexiones determinadas no llevan causa. La acción incluye el siguiente paso correspondiente.
 - `summary.indeterminate_by_cause`: recuento de conexiones indeterminadas por causa; la suma es igual a `summary.indeterminate_connections`.
